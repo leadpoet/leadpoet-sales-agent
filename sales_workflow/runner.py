@@ -27,7 +27,7 @@ def run_workflow(task, model, complete, *, world=None, max_steps=90, max_tokens=
     """complete(body) must deliver one broker-authorized response or raise."""
     if not callable(complete) or type(max_steps) is not int or not 1 <= max_steps <= 90:
         raise ValueError("invalid workflow configuration")
-    if type(max_tokens) is not int or not 1 <= max_tokens <= 8192:
+    if type(max_tokens) is not int or not 1 <= max_tokens <= 16384:
         raise ValueError("invalid workflow token limit")
     if world is None:
         world = ChainWorld(task.get("state") or {}, task.get("tools") or [])
