@@ -16,6 +16,14 @@ class RoutedHarnessTest(TestCase):
                 "message": {"role": "assistant", "content": "" if calls else "Suppressed.",
                             "tool_calls": calls or []}}]}
 
+    def test_explicit_long_turn_keeps_the_original_default(self):
+        for supplied, expected in (({}, 8192), ({"max_tokens": 16384}, 16384)):
+            complete = mock.Mock(return_value=self.reply())
+            self.assertEqual(run_task(self.task, model=self.model, complete=complete, **supplied)["finish"], "answered")
+            self.assertEqual(complete.call_args.args[0]["max_tokens"], expected)
+        with self.assertRaisesRegex(ValueError, "token limit"):
+            run_task(self.task, model=self.model, complete=mock.Mock(), max_tokens=16385)
+
     def test_stateful_tool_then_answer(self):
         task = copy.deepcopy(self.task)
         tool = {"type": "function", "id": "1", "function": {"name": "suppress",
