@@ -88,9 +88,35 @@ class BrokerRefusal(BrokerError):
         super().__init__("Arena refused operation: " + code)
 
 
+def public_company_sources(requests):
+    """Freeze the host's exact public-company HTML requests before starting a session."""
+    if not isinstance(requests, list) or not 1 <= len(requests) <= 16:
+        raise ValueError("public_company_requests must contain 1 to 16 approved requests")
+    sources = []
+    urls = set()
+    for item in requests:
+        if not isinstance(item, dict) or set(item) != {"tool", "payload"} or item["tool"] != "firecrawl_scrape":
+            raise ValueError("public company sources require an exact firecrawl_scrape request")
+        payload = item["payload"]
+        url = payload.get("url") if isinstance(payload, dict) else None
+        if (not Broker._valid_https_url(url) or "?" in url or not urlsplit(url).path.lower().endswith((".html", ".htm"))
+                or url in urls):
+            raise ValueError("public company sources require distinct HTTPS company HTML URLs")
+        frozen = {"url": url, "formats": ["markdown"], "onlyMainContent": True, "proxy": "basic", "parsers": []}
+        if payload != frozen or payload.get("onlyMainContent") is not True:
+            raise ValueError("public company source parameters differ from the plain HTML profile")
+        urls.add(url)
+        sources.append({"tool": "firecrawl_scrape", "payload": frozen})
+    return sources
+
+
+def _source_key(parameters):
+    return json.dumps(parameters, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
 class Broker:
     def __init__(self, socket_path, deadline, *, response_deadline=None, catalog=None,
-                 initial_calls=0, provider_blocked=False):
+                 initial_calls=0, provider_blocked=False, public_company_requests=None):
         if not Path(socket_path).is_absolute():
             raise ValueError("LAB_ARENA_WORKER_SOCKET must be an absolute path")
         self.socket_path = str(socket_path)
@@ -100,6 +126,11 @@ class Broker:
         if self.response_deadline < self.deadline:
             raise ValueError("Arena response deadline cannot precede admission deadline")
         self.catalog = catalog if catalog is not None else json.loads(Path(__file__).with_name("catalog.json").read_text())["tools"]
+        self.public_source_keys = None
+        if public_company_requests is not None:
+            sources = public_company_sources(public_company_requests)
+            self.public_source_keys = frozenset(_source_key(item) for item in sources)
+            self.catalog = {name: self.catalog[name] for name in {item["tool"] for item in sources}}
         if type(initial_calls) is int:
             initial_calls = {"deepline": initial_calls, "scrapingdog": 0}
         if (not isinstance(initial_calls, dict) or set(initial_calls) != set(PROVIDERS)
@@ -232,6 +263,9 @@ class Broker:
         )
 
     def request(self, operation, parameters, *, admitted=False, timeout_seconds=None):
+        if self.public_source_keys is not None and (
+                operation != "deepline.execute" or _source_key(parameters) not in self.public_source_keys):
+            raise BrokerRefusal("outside_public_company_sources")
         provider = operation.split(".", 1)[0] if isinstance(operation, str) else None
         if provider not in PROVIDERS:
             raise ValueError("Unsupported Arena operation")
@@ -434,6 +468,12 @@ class Broker:
             return {"provider": "deepline", "operation": operation, "status": "ok" if rows else "no_results",
                     "results": copy.deepcopy(rows)}, 0
         is_deepline = operation == "execute"
+        if self.public_source_keys is not None and (not is_deepline or
+                _source_key({"tool": request.get("tool"), "payload": request.get("payload")}) not in self.public_source_keys):
+            capture({"arena": {"dispatched": False, "error": "outside_public_company_sources"}})
+            return {"status": "config_error", "error_stage": "input", "request_sent": False,
+                    "error": {"code": "outside_public_company_sources",
+                              "message": "Select an exact public company request from the supplied list."}}, 2
         tariff = None
         if is_deepline and request.get("tool") not in self.catalog:
             raise ValueError("Only catalogued Arena Deepline operations are supported")

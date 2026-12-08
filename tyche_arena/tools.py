@@ -19,7 +19,7 @@ import time
 from urllib.parse import urlsplit
 
 from . import pacing
-from .broker import Broker
+from .broker import public_company_sources, Broker
 from . import native_counts
 from .input import (COMPANY_LIST_RESULTS, OPENING_TOOL, STAGE_PREFIX, company_stage, intent_signal_ages, intent_signals, stage_line)
 from .output import (ICP_FILE, LATER_SIGNAL, _registrable_host, companies, company_row, judge_unreachable_fields, listing_passage,
@@ -1081,6 +1081,17 @@ class ArenaResearchTools(ResearchTools):
                     "is unavailable. Other confirmed companies remain saved and publishable."}}
 
 
+class PublicCompanyResearchTools(ArenaResearchTools):
+    def _record_first(self, target, company_url, name):
+        # The profile uses the model's approved page choices. Claiming never initiates a LinkedIn lookup.
+        return None
+
+    def review(self, companies=(), web=(), sources=(), review_ref=None, review_findings=None):
+        if web:
+            raise ValueError("Public company reviews require the captured source references")
+        return super().review(companies, web, sources, review_ref, review_findings)
+
+
 class PacedBroker(Broker):
 
     def __init__(self, *args, run_file, **kwargs):
@@ -1117,11 +1128,13 @@ def main():
     parser.add_argument("--run-file", type=Path, required=True)
     parser.add_argument("--deadline", type=float, required=True, help="Research deadline (time.monotonic)")
     parser.add_argument("--response-deadline", type=float, required=True, help="Hard deadline (time.monotonic)")
+    parser.add_argument("--public-company-requests", type=lambda value: public_company_sources(json.loads(value)))
     args = parser.parse_args()
     broker = PacedBroker(os.environ["LAB_ARENA_WORKER_SOCKET"], args.deadline,
-                         response_deadline=args.response_deadline, run_file=args.run_file)
+                         response_deadline=args.response_deadline, run_file=args.run_file, public_company_requests=args.public_company_requests)
     try:
-        tyche_tools.serve(ArenaResearchTools(args.run_file, execute=broker.execute))
+        tools_type = PublicCompanyResearchTools if args.public_company_requests is not None else ArenaResearchTools
+        tyche_tools.serve(tools_type(args.run_file, execute=broker.execute))
     finally:
         broker.stopped.set()
 
