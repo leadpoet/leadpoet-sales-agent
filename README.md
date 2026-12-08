@@ -9,4 +9,11 @@ The workflow runner is adapted from Poet9B's run loop and mock worlds. The host 
 
 Run the offline control with `python -m unittest discover -s tests` from this directory. It exercises a real mock-world write, a tool continuation, a final answer, an incorrect returned model, and research dispatch.
 
+For a licensed public-company research run, the trusted host can pass
+`public_company_requests=[{"tool": "firecrawl_scrape", "payload": ...}, ...]` as a keyword to
+`run_task`. Each frozen payload contains an approved HTTPS company HTML URL, `formats=["markdown"]`,
+`onlyMainContent=true`, `proxy="basic"` and `parsers=[]`. The assigned model chooses which supplied
+pages to capture through `tyche_lookup` and assesses the evidence. Claims, reviews and final delivery
+use the normal Tyche tools. Unsupported qualifications can produce an empty company list.
+
 For synthetic workflows the operator can pass a verified pre-turn checkpoint to `run_task`. The next model sees the original conversation and tools. The harness restores the simulated files, world and action history before the next call. An optional recorder receives the full tool result and the state before each decision, including the last state when inference fails. The operator controls storage and consent.

@@ -145,7 +145,7 @@ def required_attributes(icp):
     return list(dict.fromkeys(attributes))
 
 
-def request_text(icp, limit):
+def request_text(icp, limit, *, public_company=False):
     if not isinstance(icp, dict):
         raise ValueError("ICP must be an object")
     if not 1 <= limit <= 5:
@@ -153,9 +153,10 @@ def request_text(icp, limit):
     lines = [f"Find {limit} companies that match this ideal customer profile; {limit} is the target and an unfilled "
              "slot scores nothing. "
              f"Budget: USD {USD_PER_COMPANY:.2f} per requested company, USD {USD_PER_COMPANY * limit:.2f} total for this run. "
-             "Intent signal 0 is required; later intent signals are optional bonus points: research one only as the strategy's "
-             "bonus rule allows. "
-             "Each company's employee count must be one of the "
+             + ("Use only the supplied public company pages to assess the criteria. " if public_company else
+                "Intent signal 0 is required; later intent signals are optional bonus points: research one only as the strategy's "
+                "bonus rule allows. ")
+             + "Each company's employee count must be one of the "
              "listed LinkedIn bands, from its own LinkedIn company record; Leadpoet reads that record's current "
              "band, so the band is the company's current size even after an acquisition, merger or change of "
              "owner. Before confirming a company, "
@@ -453,13 +454,13 @@ def opening_plan(icp, as_of):
               "The LinkedIn record still decides size, so never reject a company on this screen alone.\n")
 
 
-def prepare(run_dir, icp, limit, research_seconds):
+def prepare(run_dir, icp, limit, research_seconds, *, public_company=False):
     options_file = run_dir / "request-options.json"
     prior = json.loads(options_file.read_text(encoding="utf-8")) if options_file.exists() else {}
     if not isinstance(prior, dict):
         raise ValueError("request-options.json must be a JSON object")
     request_file = run_dir / "request.txt"
-    request_file.write_text(request_text(icp, limit), encoding="utf-8")
+    request_file.write_text(request_text(icp, limit, public_company=public_company), encoding="utf-8")
     excluded = exclusions(icp)
     example = _text(icp.get("verified_example_company"))
     if example and example not in excluded:
@@ -468,7 +469,7 @@ def prepare(run_dir, icp, limit, research_seconds):
     options = {"max_duration_seconds": int(research_seconds), "max_usd": round(USD_PER_COMPANY * limit, 2)}
     # The allowance lives in its own file because request-options.json admits only TYCHE's keys.
     (run_dir / SCRAPINGDOG_ALLOWANCE_FILE).write_text(json.dumps(
-        {"scrapingdog_credits": SCRAPINGDOG_CREDITS, "scrapingdog_usd_per_credit": SCRAPINGDOG_USD_PER_CREDIT}), encoding="utf-8")
+        {"scrapingdog_credits": 0 if public_company else SCRAPINGDOG_CREDITS, "scrapingdog_usd_per_credit": SCRAPINGDOG_USD_PER_CREDIT}), encoding="utf-8")
     if attributes := required_attributes(icp):
         options["required_attributes"] = attributes
     if "single_source_attributes" in prior:
