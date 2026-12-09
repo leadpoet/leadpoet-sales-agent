@@ -672,6 +672,9 @@ def contract_view(value, path=""):
     return value
 
 
+REFERENCE_FIELD = re.compile(r"\.(?:ref|review_ref|route_id)$|\.(?:refs|source_refs)\[\d+\]$")
+
+
 def reference_paths(value, reference, path="input"):
     if isinstance(value, dict):
         return [p for k, v in value.items() for p in reference_paths(v, reference, f"{path}.{k}")]
@@ -813,7 +816,9 @@ class ResearchTools:
     def _reference_correction(self, error, arguments):
         target = arguments.get("target") or next((c.get("target") for c in arguments.get("companies", [])
             if reference_paths(c, error.reference)), None)
-        paths = reference_paths(arguments, error.reference)
+        # Name only fields that hold saved references. Round K (job fe85c403) sent company.ref equal to its target
+        # domain, was told "target, company.ref: Invalid saved reference", and moved lookup refs into target.
+        paths = [path for path in reference_paths(arguments, error.reference) if REFERENCE_FIELD.search(path)]
         return ValueError(f"{', '.join(paths) or 'input.ref'}: {error}. "
                           f"Saved choices: {json.dumps(self._reference_choices(error.reference, target))}. "
                           "Choose the source that supports the claim; no replacement was selected.")

@@ -249,3 +249,17 @@ class RepeatedRefusalNoteTests(SavedRunCase):
         self.assertIn("same refusal was returned 2 times in a row although the input changed", texts[1])
         self.assertIn("This identical call was refused 2 times", texts[2])
         self.assertEqual(texts[3], "another refusal")
+
+
+class ReferenceErrorPathTests(ReceiptMetadataCase):
+    def test_a_bad_company_ref_equal_to_the_target_names_only_company_ref(self):
+        """Round K call 14: company.ref "upstart.com" (the target domain) was reported as an invalid reference at
+        both target and company.ref, so the model put lookup refs into target for five calls."""
+        refs = self.captured(self.env)
+        tools = self.tools(self.env)
+        with self.assertRaises(ValueError) as refused:
+            self.accept(tools, refs, self.source_fit(refs[1]), company={"ref": TARGET})
+        message = str(refused.exception)
+        # Not target or company.domain, which hold the same domain correctly.
+        self.assertTrue(message.startswith("input.companies[0].company.ref: Invalid saved reference"), message)
+        self.assertIn("Saved choices:", message)  # the correction still lists the target's saved refs
