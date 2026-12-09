@@ -15,6 +15,7 @@ import run_attempt
 import tyche_tools
 
 BARE = re.compile(r"(?<!\w)tyche_(?:inspect|start|lookup|claim|review|finish)(?!\w)")
+SHORT = re.compile(r"(?<![\w.])(?:inspect|lookup|finish|review|claim|start)\(")
 FULL_NAMES = ["mcp__tyche__" + name for name in research_tools.TOOLS]
 
 
@@ -76,9 +77,15 @@ class ToolNameTests(TestCase):
                           and isinstance(node.value, ast.Constant)}
             for node in ast.walk(tree):
                 if (isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docstrings
-                        and node.value not in research_tools.TOOLS and BARE.search(node.value)):
+                        and node.value not in research_tools.TOOLS
+                        and (BARE.search(node.value) or SHORT.search(node.value))):
                     found.append(f"{path.name}:{node.lineno}")
         self.assertEqual(found, [])
+
+    def test_public_guidance_captures_every_approved_page(self):
+        text = host.instructions(APPROVED)
+        self.assertIn("Capture every approved page once before the final review", text)
+        self.assertNotIn("Choose the relevant approved pages", text)
 
     def test_harness_hints_use_callable_names(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -191,8 +198,8 @@ class StallTests(TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def supervise(self, supervisor_host, stop="continue"):
-        document = {"stop_check": {"started_at": self.env["TYCHE_RUN_STARTED_AT"]}}
+    def supervise(self, supervisor_host, stop="continue", **saved):
+        document = {"stop_check": {"started_at": self.env["TYCHE_RUN_STARTED_AT"]}, **saved}
         stops = list(stop) if isinstance(stop, list) else [stop]
         with mock.patch.object(runner, "saved_run", return_value=document), \
                 mock.patch.object(run_attempt, "recover_completed_attempts", return_value={"errors": []}), \
@@ -228,6 +235,23 @@ class StallTests(TestCase):
         code, status = self.supervise(fake, stop="target_met")
         self.assertEqual((code, status["reason"]), (1, "repeated_worker_no_progress"))
         self.assertEqual([s["terminal"] for s in fake.sessions], [True] * runner.MAX_UNCHANGED_EXITS)
+
+    def test_unreachable_tools_get_one_final_review_when_companies_are_pending(self):
+        unreachable = {"status": "complete", "exit_code": 0, "failure_kind": "tools_unreachable"}
+        fake = SupervisorHost(executions=[dict(unreachable), dict(unreachable)])
+        code, status = self.supervise(fake, accepted=[{"company": {"domain": "acme.example"}}])
+        self.assertEqual((code, status["reason"]), (1, "tools_unreachable"))
+        self.assertEqual([s["terminal"] for s in fake.sessions], [False, True])
+
+    def test_crashed_final_review_of_exhausted_sources_is_retried(self):
+        crashed = {"status": "failed", "exit_code": 1}
+        fake = SupervisorHost(exhausted="approved_sources_exhausted", executions=[dict(crashed)])
+        code, status = self.supervise(fake)
+        self.assertEqual((code, status["reason"]), (1, "approved_sources_exhausted"))
+        self.assertEqual([s["terminal"] for s in fake.sessions], [True, True])
+        fake = SupervisorHost(exhausted="approved_sources_exhausted", executions=[dict(crashed), dict(crashed)])
+        code, status = self.supervise(fake)
+        self.assertEqual((code, status["reason"], len(fake.sessions)), (1, "repeated_worker_failure", 2))
 
     def test_supervisor_stops_on_unreachable_tools(self):
         fake = SupervisorHost(executions=[{"status": "complete", "exit_code": 0, "failure_kind": "tools_unreachable"}])
@@ -299,9 +323,22 @@ class StallTests(TestCase):
         self.assertNotIn("failure_kind", execution)
         execution, calls = self.run_once(arena_host, [self.session()])
         self.assertEqual(execution["failure_kind"], "tools_unreachable")
-        # A failed session without tool calls is relaunched by the host at most once more, not 20 times.
-        execution, calls = self.run_once(self.host(), [self.session(code=1)] * 30)
+        # A session that failed because the tools could not start or be called is relaunched once more, not 20 times.
+        execution, calls = self.run_once(self.host(), [self.session(code=1, tools_failed=True)] * 30)
         self.assertEqual((execution["failure_kind"], calls), ("tools_unreachable", host.MAX_TOOLLESS_SESSIONS))
+
+    def test_transient_failures_are_not_counted_as_unreachable_tools(self):
+        # A 500/503/504, stream disconnect or network reset is a model failure: the larger limit, not tools_unreachable.
+        execution, calls = self.run_once(self.host(), [self.session(code=1)] * 30)
+        self.assertEqual((execution["failure_kind"], calls), ("model_calls_refused", host.MAX_FAILED_MODEL_SESSIONS))
+        tails = {b"ERROR: stream disconnected before completion: error sending request\n": False,
+                 b"ERROR: unexpected status 503 Service Unavailable\n": False,
+                 b"ERROR: Connection reset by peer (os error 54)\n": False,
+                 b"ERROR: MCP client for `tyche` failed to start: handshake timed out\n": True,
+                 b'tool output: unsupported call: tyche_inspect\nERROR: turn failed\n': True}
+        for tail, failed in tails.items():
+            with self.subTest(tail=tail):
+                self.assertEqual(ToolNameTests._codex_once(self.run_dir, "p", tail, 1)[2]["tools_failed"], failed)
 
     def test_tool_progress_resets_and_unavailable_sessions_do_not_count(self):
         arena_host = self.host()
@@ -355,16 +392,33 @@ class StallTests(TestCase):
         self.assertFalse(receipt["model_budget_refused"])
 
     def test_gateway_402_refusals_are_budget_refusals(self):
-        for output in (b"ERROR: unexpected status 402 Payment Required: {}\n",
-                       b"exceeded retry limit, last status: 402 Payment Required\n",
-                       b'{"error":{"code":"budget_refused"}}\n', b'{"error_code":"call_refused"}\n',
-                       b"HTTP/1.1 402 Payment Required\n"):
+        for output in (b'ERROR: unexpected status 402 Payment Required: {"error":{"code":"budget_exhausted"}}\n',
+                       b"[2026-12-09T00:00:00] ERROR: exceeded retry limit, last status: 402 Payment Required\n",
+                       b'tool output\nERROR: request refused: {"error_code":"budget_refused"}\n',
+                       b'ERROR: unexpected status 402: {"error_code":"call_refused"}\n'):
             with self.subTest(output=output):
                 self.assertTrue(ToolNameTests._codex_once(self.run_dir, "p", output, 1)[2]["model_budget_refused"])
         for output in (b"exceeded retry limit, last status: 429 Too Many Requests\n", b"read 4021 rows\n",
-                       b"status 502 Bad Gateway\n"):
+                       b"status 502 Bad Gateway\n", b'{"error":{"code":"budget_refused"}}\n',
+                       b"HTTP/1.1 402 Payment Required\n",
+                       b"ERROR: unexpected status 402 Payment Required\nERROR: unexpected status 429 Too Many Requests\n"):
             with self.subTest(output=output):
                 self.assertFalse(ToolNameTests._codex_once(self.run_dir, "p", output, 1)[2]["model_budget_refused"])
+
+    def test_budget_words_outside_the_codex_error_line_are_not_refusals(self):
+        # tyche_finish output naming budget_exhausted, then a 429: retried as model-unavailable, not refused.
+        tail = (b'mcp: tyche/tyche_finish {"status": "needs_research", "progress": {"stop": "budget_exhausted"}}\n'
+                b"ERROR: exceeded retry limit, last status: 429 Too Many Requests\n")
+        receipt = ToolNameTests._codex_once(self.run_dir, "p", tail, 1)[2]
+        self.assertEqual((receipt["model_budget_refused"], receipt["model_unavailable"]), (False, True))
+        # A captured page quoting "HTTP 402", then a stream disconnect.
+        tail = (b'mcp: tyche/tyche_lookup {"evidence_text": "The API answers HTTP 402 Payment Required when a '
+                b'card is declined (status: 402)."}\nERROR: stream disconnected before completion\n')
+        receipt = ToolNameTests._codex_once(self.run_dir, "p", tail, 1)[2]
+        self.assertEqual((receipt["model_budget_refused"], receipt["tools_failed"]), (False, False))
+        sessions = [self.session(code=1, model_unavailable=True), self.session(code=0, tool_call=True)]
+        execution, calls = self.run_once(self.host(), sessions)
+        self.assertEqual((execution.get("failure_kind"), calls), (None, 2))
         execution, calls = self.run_once(self.host(), [self.session(code=1, model_budget_refused=True,
                                                                     model_unavailable=True)] * 30)
         self.assertEqual((execution["failure_kind"], calls), ("model_budget_refused", 1))

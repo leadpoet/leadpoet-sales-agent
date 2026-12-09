@@ -126,7 +126,8 @@ def public_company_sources(requests):
             raise ValueError("public company sources require an exact firecrawl_scrape request")
         payload = item["payload"]
         url = payload.get("url") if isinstance(payload, dict) else None
-        if not public_html_page_url(url) or url in urls:
+        # Both the gateway's page rule and the broker's own HTTPS policy (defense in depth).
+        if not Broker._valid_https_url(url) or not public_html_page_url(url) or url in urls:
             raise ValueError("public company sources require distinct HTTPS company page URLs")
         frozen = {"url": url, "formats": ["markdown"], "onlyMainContent": True, "proxy": "basic", "parsers": []}
         if payload != frozen or payload.get("onlyMainContent") is not True:

@@ -270,6 +270,15 @@ def cost_stop(request_file, active_model_receipt=None):
     return reason
 
 
+def companies_pending(request_file):
+    """True when the saved run holds accepted or held companies that a final review could still deliver."""
+    try:
+        document = saved_run(request_file) or {}
+        return bool(document.get('accepted') or document.get('unresolved'))
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
 def supervise_worker(command, request_file, env, profile, *, host=None):
     import run_coordination as coordination
     host = host or LocalHost()
@@ -457,13 +466,16 @@ def _supervise_worker(command, request_file, env, profile, *, host=None):
             worker_command, request_file, worker_env, profile,
             deadline=(lambda: finishing_until) if terminal else worker_deadline,
             terminal=terminal, attempt=attempt)
-        exhausted_finalized = exhausted_finalized or bool(terminal and sources_exhausted)
+        # Only a final review that ran to a normal exit settles an exhausted source list; a crashed one is retried
+        # under the usual failed-exit limit.
+        exhausted_finalized = exhausted_finalized or bool(terminal and sources_exhausted and execution.get('exit_code') == 0)
         if status['delivery_allowed']:
             return 0 if execution['status'] == 'complete' else 2
         failure = execution.get('failure_kind')
-        if failure in {'model_budget_refused', 'model_calls_refused'}:
-            # The gateway refused model calls (budget) or kept failing them: no more research; final review gets one chance.
-            if terminal:
+        if failure in {'model_budget_refused', 'model_calls_refused', 'tools_unreachable'}:
+            # The gateway refused model calls, kept failing them, or the tools could not be used: no more research.
+            # Final review gets one chance, for tools_unreachable only when saved companies await it.
+            if terminal or failure == 'tools_unreachable' and not companies_pending(request_file):
                 status.update(status='blocked', reason=failure)
                 write_worker_status(request_file, status)
                 return 1
@@ -474,7 +486,7 @@ def _supervise_worker(command, request_file, env, profile, *, host=None):
                 write_worker_status(request_file, status)
                 return 1
             research_window_closed = True
-        if execution.get('cleanup_error') or failure in {'cancelled', 'model_usage_limit', 'invalid_saved_state', 'startup_timeout', 'host_limit', 'tools_unreachable'}:
+        if execution.get('cleanup_error') or failure in {'cancelled', 'model_usage_limit', 'invalid_saved_state', 'startup_timeout', 'host_limit'}:
             status.update(status='blocked', reason=execution.get('cleanup_error') or failure)
             write_worker_status(request_file, status)
             return 1

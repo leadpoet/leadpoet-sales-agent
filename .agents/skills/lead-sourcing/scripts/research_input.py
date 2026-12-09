@@ -486,7 +486,7 @@ def company_update(document, item):
             criterion = requested.get(check.get("criterion_id"))
             if criterion is None:
                 raise ValueError(f"Unknown criterion_id {check.get('criterion_id')!r}; select one of {sorted(requested)} "
-                                 "from inspect(field='requirements'). Facts that answer no requested criterion belong "
+                                 "from mcp__tyche__tyche_inspect(field='requirements'). Facts that answer no requested criterion belong "
                                  "in supporting_findings.")
             if criterion["id"] in seen:
                 raise ValueError(f"duplicate criterion update: {criterion['id']}")

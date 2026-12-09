@@ -152,6 +152,10 @@ class PublicCompanySourceTests(TestCase):
                 self.assertFalse(public_html_page_url(url))
                 with self.assertRaises(ValueError):
                     public_company_sources([source(url)])
+        for url in ("https://company.example:8443/news", "https://localhost/news", "https://company.example/a\\b"):
+            with self.subTest(broker_policy=url):  # the broker's own HTTPS policy still applies (defense in depth)
+                with self.assertRaises(ValueError):
+                    public_company_sources([source(url)])
         newsroom = source(accepted[0])
         with self.assertRaises(ValueError):  # distinct URLs and the exact frozen payload still apply
             public_company_sources([newsroom, newsroom])

@@ -379,7 +379,7 @@ class ArenaResearchTools(ResearchTools):
             view["inputSchema"] = {**{key: value for key, value in schema.items() if key != "jsonSchema"},
                                    **({"required": required} if required else {}),
                                    "jsonSchema": "omitted: the fields above list the same inputs; "
-                                                 "inspect(tool=..., field='inputSchema.jsonSchema') reads it"}
+                                                 "mcp__tyche__tyche_inspect(tool=..., field='inputSchema.jsonSchema') reads it"}
         return view
 
     def review(self, companies=(), web=(), sources=(), review_ref=None, review_findings=None):
