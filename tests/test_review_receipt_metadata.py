@@ -252,14 +252,28 @@ class RepeatedRefusalNoteTests(SavedRunCase):
 
 
 class ReferenceErrorPathTests(ReceiptMetadataCase):
-    def test_a_bad_company_ref_equal_to_the_target_names_only_company_ref(self):
-        """Round K call 14: company.ref "upstart.com" (the target domain) was reported as an invalid reference at
-        both target and company.ref, so the model put lookup refs into target for five calls."""
+    def test_a_company_ref_equal_to_the_target_is_told_to_omit_company_ref(self):
+        """Rounds J and K call 14: company.ref "upstart.com" (the target domain) was answered with lookup refs as
+        "saved choices"; the next review put a page ref there and was told to omit company.ref. This profile has no
+        company record to select, so the first answer is the one that ends the detour."""
         refs = self.captured(self.env)
         tools = self.tools(self.env)
         with self.assertRaises(ValueError) as refused:
             self.accept(tools, refs, self.source_fit(refs[1]), company={"ref": TARGET})
         message = str(refused.exception)
-        # Not target or company.domain, which hold the same domain correctly.
-        self.assertTrue(message.startswith("input.companies[0].company.ref: Invalid saved reference"), message)
-        self.assertIn("Saved choices:", message)  # the correction still lists the target's saved refs
+        self.assertTrue(message.startswith("This public company run has no LinkedIn company record: omit company.ref"),
+                        message)
+        self.assertNotIn("Saved choices", message)
+        self.assertEqual(self.saved()["accepted"], [])
+
+    def test_a_bad_reference_names_only_the_reference_field(self):
+        """Target and company.domain hold the same domain correctly, so an invalid ref equal to it names only the
+        field that holds a saved reference (round K had named target too)."""
+        refs = self.captured(self.env)
+        tools = self.tools(self.env)
+        with self.assertRaises(ValueError) as refused:
+            self.accept(tools, refs, self.source_fit(refs[1]), company={"discovery_source": {"ref": TARGET}})
+        message = str(refused.exception)
+        self.assertTrue(message.startswith("input.companies[0].company.discovery_source.ref: Invalid saved reference"),
+                        message)
+        self.assertIn("Saved choices:", message)

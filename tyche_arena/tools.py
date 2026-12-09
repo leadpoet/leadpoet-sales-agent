@@ -28,7 +28,7 @@ import budget_guard
 import confirmed_leads
 import page_headcount
 import run_attempt
-from research_tools import ResearchTools, SOURCE_TEXT_PAGE_SIZE, callable_name, tolerant_arguments
+from research_tools import ReferenceError as SavedReferenceError, ResearchTools, SOURCE_TEXT_PAGE_SIZE, callable_name, tolerant_arguments
 from source_receipts import captured_passage, quote_form
 import tyche_tools
 from validate_run import (BONUS_PASS_APPROACH, _company_key, company_domain, signal_request_errors,
@@ -1090,9 +1090,14 @@ class PublicCompanyResearchTools(ArenaResearchTools):
 
     def _harvest(self, value, target):
         # The profile has no LinkedIn getter, so a company.ref can never be a company record here; say what replaces it
-        # instead of sending the model to a tool it cannot call.
+        # instead of sending the model to a tool it cannot call. An unresolvable ref gets the same answer: rounds J and K
+        # (call 14) sent the target domain, were offered lookup refs as "saved choices", then sent a page ref here and
+        # were told to omit company.ref, and spent 4-6 more refused reviews moving page refs into identity fields.
         if isinstance(value, dict) and "ref" in value:
-            _, source, _ = self._resolve(value["ref"])
+            try:
+                _, source, _ = self._resolve(value["ref"])
+            except SavedReferenceError:
+                source = {}
             if source.get("tool") != "harvestapi_get_company":
                 raise ValueError("This public company run has no LinkedIn company record: omit company.ref. Save "
                                  "canonical_name, domain, website and HQ from the approved captured pages, and the "
