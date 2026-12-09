@@ -1714,6 +1714,12 @@ class ResearchTools:
                     raise (ReferenceError(exc.reference, message) if isinstance(exc, ReferenceError) else ValueError(message)) from exc
                 raise
 
+    def _page_headcount(self, value, target, company):
+        """The public-company profile reads the employee band from a quoted headcount sentence on an approved page
+        (tools.PublicCompanyResearchTools). Other profiles take it only from the LinkedIn company record."""
+        raise ValueError("company.employee_count_evidence is available only in the public-company profile; the "
+                         "employee band comes from the company's LinkedIn record (company.ref). No company was saved.")
+
     def _saved_company(self, target):
         return next((row.get("company", row.get("candidate", {})) for state in ("accepted", "unresolved", "rejected")
                      for row in self._document().get(state, []) if runner._company_key(row) == target), {})
@@ -1808,11 +1814,14 @@ class ResearchTools:
                 reused_companies[target] = reference
             if "company" in item:
                 supplied, saved = item["company"], self._saved_company(target)
+                headcount = supplied.pop("employee_count_evidence", None)
                 owned = ("linkedin_url_evidence",) + (() if "ref" in supplied else ("employee_range", "employee_range_evidence"))
                 if written := [k for k in owned if supplied.get(k) is not None and supplied[k] != saved.get(k)]:
                     raise ValueError("company." + ", company.".join(written) + " are written by code from company.ref "
                                      "or the company's own captured pages; omit them. No company was saved.")
                 item["company"] = self._harvest(item["company"], target)
+                if headcount is not None:
+                    item["company"].update(self._page_headcount(headcount, target, item["company"]))
                 keys = ("domain", "website") + (("linkedin_url",) if item["company"].get("employee_range_evidence") else ())
                 identity = [item["company"].get(k) for k in keys if item["company"].get(k)]
                 if refusal := self._seen(*identity):
@@ -2428,6 +2437,9 @@ class ResearchTools:
                   for check in row.get("qualification_checks", [])]
         review = {"company": {k: company.get(k) for k in ("canonical_name", "domain", "website", "industry", "sub_industry", "description", "employee_range", "hq_state", "hq_country", "aliases", "owner_group")},
                   "company_evidence": evidence(company["employee_range_evidence"]) if company.get("employee_range_evidence") else {},
+                  **({"employee_count_evidence": {**evidence(company["employee_count_evidence"]),
+                      **{k: company["employee_count_evidence"].get(k) for k in ("employee_count", "count_qualifier", "employee_range")}}}
+                     if company.get("employee_count_evidence") else {}),
                   **({"linkedin_page": {"linkedin_url": company.get("linkedin_url"), **evidence(company["linkedin_url_evidence"])}}
                      if company.get("linkedin_url_evidence") else {}),
                   "account_fit": evidence(row.get("account_fit", {})),

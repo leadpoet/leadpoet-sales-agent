@@ -5,6 +5,7 @@ mcp__tyche__tyche_finish never returned a review packet and the final review cou
 real saved run with the real tools, broker, host, publisher and supervisor; only the provider transport and the Codex
 process are replaced (the replacement makes the tool calls a model would make)."""
 import json
+import re
 import tempfile
 import time
 from datetime import datetime, timezone
@@ -32,6 +33,16 @@ PAGES = {
     APPROVED[1]["payload"]["url"]: ("About Acme Data", "2026-11-20",
         "# About Acme Data\n\nAcme Data Inc. is a software company headquartered in Austin, Texas, United States.\n"),
 }
+FILING_URL = "https://www.sec.gov/Archives/edgar/data/1647639/000164763926000027/acme-20251231.htm"
+HEADCOUNT = "As of December 31, 2025, we had 1,405 full-time employees."
+# A 10-K-sized capture (~700 KB, like the 668 KB Upstart filing) with the headcount sentence near the end.
+FILING = ("# Acme Data Inc. Annual Report on Form 10-K\n\n"
+          + "Item 1A. Risk Factors. Our results depend on demand for market data and on the reliability of our platform. "
+            "Changes in regulation, competition or customer budgets could reduce our revenue in any period.\n" * 3500
+          + "\nHuman Capital. " + HEADCOUNT + " None of our employees is represented by a labor union.\n"
+          + "Item 2. Properties. We lease our headquarters in Austin, Texas.\n" * 20)
+APPROVED_FILING = APPROVED + [source(FILING_URL)]
+PAGES[FILING_URL] = ("Acme Data Inc. Form 10-K", "2026-02-12", FILING)
 LAUNCH = "Acme Data Inc. today announced DataStream, a new data service that delivers real-time market data to software teams."
 ABOUT = "Acme Data Inc. is a software company headquartered in Austin, Texas, United States."
 RECORD = {"name": "Acme Data Inc.", "linkedinUrl": "https://www.linkedin.com/company/acme-data/",
@@ -56,7 +67,9 @@ def provider_reply(operation, parameters, **_):
         "billing": {"credits_charged": 0.02, "pricing_status": "final"}}
 
 
-class PublicSourceClosureTests(TestCase):
+class SavedRunCase(TestCase):
+    """A public-company saved run driven through the real tools; subclasses hold the tests."""
+
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         self.run_dir = Path(self.directory.name)
@@ -73,13 +86,22 @@ class PublicSourceClosureTests(TestCase):
         self.addCleanup(self.directory.cleanup)
 
     # The tool calls a model makes, through the real tools and the public-company broker.
+    approved = APPROVED
+
     def tools(self, environment, *, public=True):
         broker = PacedBroker(str(self.run_dir / "worker.sock"), time.monotonic() + 3600, run_file=self.run_file,
-                             public_company_requests=APPROVED if public else None)
-        kind = PublicCompanyResearchTools if public else ArenaResearchTools
-        return kind(self.run_file, execute=broker.execute, environment=environment)
+                             public_company_requests=self.approved if public else None)
+        if not public:
+            return ArenaResearchTools(self.run_file, execute=broker.execute, environment=environment)
+        return PublicCompanyResearchTools(self.run_file, execute=broker.execute, environment=environment,
+                                          public_company_requests=self.approved)
 
-    def research(self, environment, pages, *, linkedin_record=False, accept=True):
+    def capture(self, tools, index):
+        return tools.call("tyche_lookup", {"checks": [{"target": TARGET, "purpose": "approved page " + str(index),
+                          "phase": "account_verification", "provider": "deepline", "tool": "firecrawl_scrape",
+                          "inputs": self.approved[index]["payload"]}]})
+
+    def research(self, environment, pages, *, linkedin_record=False, accept=True, headcount=False):
         tools = self.tools(environment)
         if not self.run_file.exists():
             tools.call("tyche_start", {"request": {"target_count": 5, "icp": {"industries": ["Software"]},
@@ -92,20 +114,20 @@ class PublicSourceClosureTests(TestCase):
                 "purpose": "LinkedIn record", "phase": "account_verification", "provider": "deepline",
                 "tool": "harvestapi_get_company", "inputs": {"url": RECORD["linkedinUrl"]}}]})
         for index in pages:
-            result = tools.call("tyche_lookup", {"checks": [{"target": TARGET, "purpose": "approved page " + str(index),
-                                "phase": "account_verification", "provider": "deepline", "tool": "firecrawl_scrape",
-                                "inputs": APPROVED[index]["payload"]}]})
-            self.assertEqual(result["lookups"][0]["status"], "ok")
+            self.assertEqual(self.capture(tools, index)["lookups"][0]["status"], "ok")
         if not accept:
             return tools.call("tyche_finish", {})
-        launch, about = self.page_refs()
+        launch, about = self.page_refs()[:2]
+        company = {"canonical_name": "Acme Data Inc.", "domain": TARGET, "website": "https://acme-data.example",
+                   "hq_state": "Texas", "hq_country": "United States", "industry": "Data and Analytics",
+                   "sub_industry": "Data Integration",
+                   "description": "Acme Data Inc. is a software company that provides market data services. "
+                                  "It serves software teams that need real-time market data."}
+        if headcount:
+            company["employee_count_evidence"] = {"ref": self.page_refs()[2], "text": HEADCOUNT}
         reviewed = tools.call("tyche_review", {"companies": [{"target": TARGET, "decision": "accept",
             "reason": "Its own pages show a software company that announced a new data service.",
-            "company": {"canonical_name": "Acme Data Inc.", "domain": TARGET, "website": "https://acme-data.example",
-                        "hq_state": "Texas", "hq_country": "United States", "industry": "Data and Analytics",
-                        "sub_industry": "Data Integration",
-                        "description": "Acme Data Inc. is a software company that provides market data services. "
-                                       "It serves software teams that need real-time market data."},
+            "company": company,
             "account_fit": {"ref": about, "fit_claim": "Its own about page calls it a software company.", "text": ABOUT},
             "qualification_checks": [
                 {"criterion_id": "icp:industries", "status": "pass", "claim": "Acme Data Inc. is a software company.",
@@ -114,7 +136,7 @@ class PublicSourceClosureTests(TestCase):
                  "claim": "Acme Data Inc. announced DataStream, a new data service, on November 12, 2026.",
                  "evidence": [{"ref": launch, "event_date": "2026-11-12", "text": LAUNCH}]}]}]})
         confirmed = tools.call("tyche_review", {"review_ref": reviewed["review_ref"], "review_findings": [
-            {"target": TARGET, "source_refs": [launch, about], "finding": FINDING}]})
+            {"target": TARGET, "source_refs": self.packet_refs(reviewed), "finding": FINDING}]})
         self.assertEqual(confirmed["confirmed_leads"]["confirmed_count"], 1)
         return tools.call("tyche_finish", {})
 
@@ -123,13 +145,20 @@ class PublicSourceClosureTests(TestCase):
         packet = tools.call("tyche_finish", {})
         self.assertEqual((packet["status"], packet["review_scope"]), ("review_required", "final_delivery"))
         return tools.call("tyche_finish", {"review_ref": packet["review_ref"], "review_findings": [
-            {"target": TARGET, "source_refs": list(self.page_refs()), "finding": FINDING}]})
+            {"target": TARGET, "source_refs": self.packet_refs(packet), "finding": FINDING}]})
 
     def page_refs(self):
         routes = json.loads(self.run_file.read_text())["routes"]
         pages = {route["request_summary"]: route["route_id"] + ":0" for route in routes
                  if route.get("tool") == "firecrawl_scrape"}
-        return pages["approved page 0"], pages["approved page 1"]
+        return tuple(pages["approved page " + str(index)] for index in range(len(self.approved))
+                     if "approved page " + str(index) in pages)
+
+    @staticmethod
+    def packet_refs(packet):
+        """The source refs the review packet lists for the company (a review finding may cite only these)."""
+        found = re.findall(r"lookup-[0-9a-f]+:\d+", json.dumps(packet))
+        return sorted(set(found))
 
     def overview(self):
         return PublicCompanyResearchTools(self.run_file, environment=self.env)._overview()
@@ -139,7 +168,7 @@ class PublicSourceClosureTests(TestCase):
         publisher = host.Publisher(self.run_dir, self.icp, 5, mock.Mock())
         arena = host.ArenaHost(None, self.run_dir, {"TYCHE_PUBLIC_COMPANY_PROFILE": "1"}, time.monotonic() + 3000,
                                time.monotonic() + 3500, publisher, pacing.ModelRequestGuard(self.run_file),
-                               public_company_requests=APPROVED)
+                               public_company_requests=self.approved)
         launched, results = [], []
 
         def codex(runtime, environment, run_dir, prompt, remaining, receipt):
@@ -153,6 +182,8 @@ class PublicSourceClosureTests(TestCase):
                                            self.run_dir, host=arena)
         return code, launched, results, publisher
 
+
+class PublicSourceClosureTests(SavedRunCase):
     def test_exhausted_sources_deliver_the_reviewed_company(self):
         def research(environment):
             result = self.research(environment, [0, 1], linkedin_record=True)
@@ -224,7 +255,7 @@ class PublicSourceClosureTests(TestCase):
 
         def review(environment):
             result = self.final_review(environment)
-            # Research is closed and the packet was approved; only the band the profile cannot source is missing.
+            # Research is closed and the packet was approved; with no approved headcount page the band is missing.
             self.assertEqual(result["status"], "output_unpublishable")
             self.assertEqual(result["unpublishable"], [{"target": TARGET, "fields": ["company.employee_range"]}])
             return result
@@ -234,3 +265,122 @@ class PublicSourceClosureTests(TestCase):
         self.assertEqual([phase for phase, _ in launched], ["0", "1"])
         status = json.loads((self.run_dir / "worker-status.json").read_text())
         self.assertEqual((status["status"], status["reason"]), ("blocked", "approved_sources_exhausted"))
+
+
+class PageHeadcountTests(SavedRunCase):
+    """Public profile: the employee band from an approved page's headcount sentence, and bounded large captures."""
+    approved = APPROVED_FILING
+    RESULT_LIMIT = 64000  # characters of one tool result as the model receives it
+
+    def test_public_profile_delivers_with_a_page_headcount(self):
+        from tyche_arena.tools import PublicCompanyResearchTools as Tools
+        sizes, original = [], Tools.call
+
+        def measured(tools, name, arguments):
+            result = original(tools, name, arguments)
+            sizes.append((name, len(json.dumps(result, ensure_ascii=True))))
+            return result
+
+        with mock.patch.object(Tools, "call", measured):
+            code, launched, results, publisher = self.supervise([
+                lambda environment: self.research(environment, [0, 1, 2], headcount=True), self.final_review])
+        self.assertEqual(code, 0)
+        self.assertEqual([phase for phase, _ in launched], ["0", "1"])
+        self.assertEqual(results[1]["status"], "arena_output_validated")
+        review = host.final_review_status(self.run_file)
+        self.assertEqual((review["status"], review["delivery_allowed"]), ("validated", True))
+        self.assertEqual([(row["company_website"], row["employee_count"]) for row in review["rows"]],
+                         [("https://acme-data.example", "1,001-5,000")])
+        status = json.loads((self.run_dir / "worker-status.json").read_text())
+        self.assertEqual((status["delivery_allowed"], status["published_count"]), (True, 1))
+        self.assertEqual((publisher.latest_held, publisher.rows), (0, review["rows"]))
+        # The page evidence is saved with the company in the run and in the confirmed leads (the training capture).
+        company = json.loads((self.run_dir / "leads.json").read_text())["leads"][0]["company"]
+        evidence = company["employee_count_evidence"]
+        self.assertEqual((company["employee_range"], evidence["url"], evidence["text"], evidence["employee_count"],
+                          evidence["count_qualifier"], evidence["employee_range"], evidence["source"]["tool"]),
+                         ("1,001-5,000", FILING_URL, HEADCOUNT, 1405, "exact", "1,001-5,000", "firecrawl_scrape"))
+        self.assertNotIn("employee_range_evidence", company)
+        self.assertEqual(json.loads(self.run_file.read_text())["accepted"][0]["company"], company)
+        # The ~700 KB filing never reached the model whole: every tool result stayed bounded.
+        self.assertLess(max(size for _, size in sizes), self.RESULT_LIMIT, sizes)
+
+    def test_large_page_is_saved_whole_and_shown_in_bounded_form(self):
+        environment = dict(self.env, TYCHE_FINALIZATION_ONLY="0")
+        tools = self.tools(environment)
+        self.research(environment, [], accept=False)
+        captured = self.capture(tools, 2)
+        self.assertLess(len(json.dumps(captured, ensure_ascii=True)), self.RESULT_LIMIT)
+        self.assertNotIn("1,405 full-time employees", json.dumps(captured))
+        facts = captured["lookups"][0]["results"][0]["facts"]
+        self.assertTrue(facts["evidence_text_truncated"])
+        self.assertEqual(facts["evidence_text_total_characters"], len(FILING.strip()))
+        ref = captured["lookups"][0]["results"][0]["ref"]
+        receipt = json.loads((self.run_dir / "receipts" / (ref.split(":")[0] + ".json")).read_text())
+        self.assertEqual(receipt["provider_response"]["body"]["result"]["data"]["markdown"], FILING)  # lossless
+        found = tools.call("tyche_inspect", {"ref": ref, "field": "evidence_text", "term": "1,405 full-time employees"})
+        self.assertIn(HEADCOUNT, json.dumps(found))
+        self.assertGreater(found["windows"][0]["match_start"], 700000)
+        for result in (found, self.capture(tools, 2), tools.call("tyche_inspect", {"ref": ref}),
+                       tools.call("tyche_inspect", {"ref": ref, "field": "evidence_text"})):
+            self.assertLess(len(json.dumps(result, ensure_ascii=True)), self.RESULT_LIMIT)
+
+    def test_the_band_comes_only_from_a_verified_quote(self):
+        environment = dict(self.env, TYCHE_FINALIZATION_ONLY="0")
+        self.research(environment, [0, 1, 2], accept=False)
+        tools = self.tools(environment)
+        launch, about, filing = self.page_refs()
+
+        def accept(**company):
+            return tools.call("tyche_review", {"companies": [{"target": TARGET, "decision": "accept",
+                "reason": "Software company with a new data service.",
+                "company": {"canonical_name": "Acme Data Inc.", "domain": TARGET, "website": "https://acme-data.example",
+                            "hq_country": "United States", **company}}]})
+
+        refusals = [({"employee_range": "1,001-5,000"}, "written by code"),
+                    ({"employee_count_evidence": {"ref": filing, "text": "we had 1,500 full-time employees"}},
+                     "not in the saved capture"),
+                    ({"employee_count_evidence": {"ref": launch, "text": LAUNCH}}, "No employee band"),
+                    ({"employee_count_evidence": {"ref": filing, "text": HEADCOUNT, "employee_range": "10,001+"}},
+                     "takes \\{ref, text\\}")]
+        for company, message in refusals:
+            with self.subTest(company=company), self.assertRaisesRegex(ValueError, message):
+                accept(**company)
+        self.assertEqual(json.loads(self.run_file.read_text())["accepted"], [])
+        with self.assertRaisesRegex(ValueError, "only in the public-company profile"):
+            self.tools(environment, public=False).call("tyche_review", {"companies": [{"target": TARGET,
+                "decision": "hold_account", "reason": "Band check.",
+                "company": {"employee_count_evidence": {"ref": filing, "text": HEADCOUNT}}}]})
+        # A saved record is re-checked: the band is re-read from the quote, and the quote must be on the saved page.
+        import page_headcount
+        evidence = {"url": FILING_URL, "date": "2026-02-12", "date_basis": "published", "text": HEADCOUNT,
+                    "source": {"provider": "deepline", "operation": "execute", "tool": "firecrawl_scrape",
+                               "route_id": filing.split(":")[0]},
+                    "employee_count": 1405, "count_qualifier": "exact", "employee_range": "1,001-5,000"}
+        company = {"employee_range": "1,001-5,000", "employee_count_evidence": evidence}
+        self.assertEqual(page_headcount.evidence_errors(company, "accepted[0].company", run_file=self.run_file), [])
+        for change in ({"employee_range": "5,001-10,000"},
+                       {"employee_count_evidence": dict(evidence, employee_range="5,001-10,000")},
+                       {"employee_count_evidence": dict(evidence, text="As of December 31, 2025, we had 1,505 "
+                                                        "full-time employees.", employee_count=1505)}):
+            with self.subTest(change=change):
+                self.assertTrue(page_headcount.evidence_errors(dict(company, **change), "accepted[0].company",
+                                                               run_file=self.run_file))
+
+    def test_headcount_sentences(self):
+        import page_headcount
+        from tyche_arena.output import BUCKETS
+        self.assertEqual([label for _, _, label in page_headcount.BANDS], list(BUCKETS))
+        bands = {HEADCOUNT: "1,001-5,000", "Acme has more than 2,000 employees worldwide.": "1,001-5,000",
+                 "We employ approximately 450 people.": "201-500", "Our workforce of 12,500 spans 30 countries.": "10,001+",
+                 "nearly 1,000 employees": "501-1,000", "over 5,000 employees": "5,001-10,000",
+                 "a team of 120-180 employees": "51-200", "headcount was 980": "501-1,000",
+                 "We have 15 employees and 1,405 customers.": "11-50"}
+        for sentence, band in bands.items():
+            with self.subTest(sentence=sentence):
+                self.assertEqual(page_headcount.parse(sentence)["employee_range"], band)
+        for sentence in ("thousands of employees", "between 1,000 and 2,000 employees", "We rely on 300 contractors.",
+                         "1,405 employees and contractors", "Founded in 2010, Acme is growing.",
+                         "we had 1,405 full-time employees and 210 part-time employees", "a team of 1 employee"):
+            with self.subTest(sentence=sentence), self.assertRaises(page_headcount.HeadcountError):
+                page_headcount.parse(sentence)
