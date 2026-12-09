@@ -28,6 +28,38 @@ SOURCES_POLICY = "approved_public_sources_attempted_v1"
 SOURCE_FIELDS = {"schema", "policy", "cause", "binding", "closed_at", "published_count", "approved_urls",
                  "provider_call_ids"}
 _ROUTE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}")
+# The host's frozen approved request list, saved beside the run before any session (tyche_arena.host.run). Only a run
+# with this list is a public-company run, and a source closure binds the whole list.
+APPROVED_FILE = "public-company-requests.json"
+
+
+def save_approved(run_dir, requests):
+    path = Path(run_dir) / APPROVED_FILE
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(requests, sort_keys=True, allow_nan=False), encoding="utf-8")
+    os.replace(temporary, path)
+
+
+def approved_urls(run_file):
+    """The sorted URLs of this run's frozen approved list, or None for a run without one (not public-company)."""
+    path = Path(run_file).parent / APPROVED_FILE
+    if not os.path.lexists(path):
+        return None
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("The approved public-company list must be a regular file")
+    requests = json.loads(path.read_text(encoding="utf-8"))
+    urls = [item["payload"]["url"] for item in requests] if isinstance(requests, list) else None
+    if not urls or any(not isinstance(url, str) or not url for url in urls) or len(set(urls)) != len(urls):
+        raise ValueError("The approved public-company list is invalid")
+    return sorted(urls)
+
+
+def _sources_binding(document, ledger):
+    urls = approved_urls(ledger["run_file"])
+    if urls is None:
+        raise ValueError("A source closure needs the run's approved public-company list; this run has none")
+    return {**_binding(document, ledger),
+            "approved_sha256": hashlib.sha256(json.dumps(urls, separators=(",", ":")).encode()).hexdigest()}, urls
 
 
 OPTIONS_FILE = "request-options.json"
@@ -97,8 +129,9 @@ def attempted_urls(run_file, document):
 def _check_sources(proof, document, ledger, now):
     if set(proof) != SOURCE_FIELDS or proof["schema"] != SCHEMA or proof["policy"] != SOURCES_POLICY:
         raise ValueError("Arena source closure shape, schema or policy is invalid")
-    if proof["binding"] != _binding(document, ledger):
-        raise ValueError("Arena closure belongs to another run or input")
+    binding, approved = _sources_binding(document, ledger)
+    if proof["binding"] != binding:
+        raise ValueError("Arena closure belongs to another run, input or approved list")
     closed = proof["closed_at"]
     started = datetime.fromisoformat(proof["binding"]["started_at"].replace("Z", "+00:00"))
     if (type(closed) not in (int, float) or not math.isfinite(closed) or started.utcoffset() is None
@@ -110,6 +143,8 @@ def _check_sources(proof, document, ledger, now):
     if (not isinstance(urls, list) or not urls or any(not isinstance(url, str) or not url for url in urls)
             or urls != sorted(set(urls))):
         raise ValueError("Arena source closure needs the approved page list")
+    if urls != approved:
+        raise ValueError("Arena source closure must name every page of the run's approved list")
     if not set(urls) <= attempted_urls(ledger["run_file"], document):
         raise ValueError("Arena source closure names an approved page without a saved attempt")
     ids = proof["provider_call_ids"]
@@ -191,8 +226,9 @@ def write(run_file, event):
     run_file = Path(run_file)
     document = budget_guard.read_object(run_file)
     ledger = budget_guard.load_ledger(run_file)
-    policy = SOURCES_POLICY if event.get("cause") == SOURCES_EXHAUSTED else POLICY
-    proof = {"schema": SCHEMA, "policy": policy, "binding": _binding(document, ledger),
+    sources = event.get("cause") == SOURCES_EXHAUSTED
+    proof = {"schema": SCHEMA, "policy": SOURCES_POLICY if sources else POLICY,
+             "binding": _sources_binding(document, ledger)[0] if sources else _binding(document, ledger),
              **event, "closed_at": time.time(), "provider_call_ids": sorted(ledger["calls"])}
     _check(proof, document, ledger, proof["closed_at"])
     temporary = None

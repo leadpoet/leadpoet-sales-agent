@@ -4,7 +4,8 @@ The public-company profile has no LinkedIn source, so the band Arena publishes m
 of an approved page that states the company's headcount, such as a 10-K's "As of December 31, 2025, we had 1,405
 full-time employees". The number is read deterministically and mapped to the LinkedIn band Arena writes
 (tyche_arena.output.BUCKETS). Statements that do not give one band are refused: no number, "thousands of", a range
-spanning bands, two different headcounts, a count that includes contractors, or contractors only."""
+spanning bands, more than one number tied to people or a kind of employment, a count that includes contractors, or
+contractors only. A bare 1900-2100 without a thousands comma is a year, never a headcount."""
 import re
 
 BANDS = ((2, 10, "2-10"), (11, 50, "11-50"), (51, 200, "51-200"), (201, 500, "201-500"), (501, 1000, "501-1,000"),
@@ -19,8 +20,12 @@ _PEOPLE = r"(?:employees|team\s+members|staff\s+members|staff|people|personnel|w
 _COUNT = re.compile(rf"(?<![\w$.,])(?:{_QUALIFIER})?(?P<count>{_NUMBER})(?P<plus>\s*\+)?\s+{_KIND}{_PEOPLE}\b", re.I)
 _OF_COUNT = re.compile(rf"\b(?:headcount|workforce|staff)\s+(?:was\s+|of\s+|totaled\s+|totalled\s+)(?:{_QUALIFIER})?"
                        rf"(?P<count>{_NUMBER})(?P<plus>\s*\+)?(?![\w,])", re.I)
-_RANGE = re.compile(rf"(?:{_NUMBER})\s*(?:-|–|—|to|and)\s*(?:{_NUMBER})\s+{_KIND}{_PEOPLE}\b"
-                    rf"|\bbetween\s+(?:{_NUMBER})\s+and\s+(?:{_NUMBER})", re.I)
+# A number tied to a kind of employment ("1,405 full-time and 120 part-time employees") is a headcount too, so a
+# sentence with two such numbers is refused rather than read as one of them.
+_KIND_COUNT = re.compile(rf"(?<![\w$.,])(?P<count>{_NUMBER})\s+(?:full[\s-]time|part[\s-]time|permanent|regular|"
+                         rf"temporary|seasonal)\b", re.I)
+_RANGE = re.compile(rf"(?<![\w$.,])(?:between\s+)?(?P<low>{_NUMBER})\s*(?:-|–|—|to|and)\s*(?P<high>{_NUMBER})\s+"
+                    rf"{_KIND}{_PEOPLE}\b", re.I)
 _VAGUE = re.compile(r"\b(?:thousands|hundreds|dozens|tens\s+of\s+thousands)\s+of\b", re.I)
 _CONTRACTORS = re.compile(r"\b(?:employees|staff|people|personnel|workers)\s*(?:,\s*)?(?:and|or|including|plus|&)\s+"
                           r"(?:independent\s+)?(?:contractors|consultants|freelancers|contingent)", re.I)
@@ -28,6 +33,11 @@ _CONTRACTORS = re.compile(r"\b(?:employees|staff|people|personnel|workers)\s*(?:
 
 class HeadcountError(ValueError):
     pass
+
+
+def _year(number):
+    """A bare 1900-2100 without a thousands comma reads as a year ("In fiscal 2025 employees ..."), not a headcount."""
+    return "," not in number and 1900 <= int(number) <= 2100
 
 
 def band(count):
@@ -45,23 +55,33 @@ def parse(quote):
         raise HeadcountError("the quote gives no exact headcount ('thousands of' and similar do not set a band)")
     if _CONTRACTORS.search(quote):
         raise HeadcountError("the quoted count includes contractors or consultants, not only the company's employees")
+    candidates, ranges = {}, []
     for match in _RANGE.finditer(quote):
-        numbers = [int(n.replace(",", "")) for n in re.findall(_NUMBER, match.group(0))]
-        if len({band(n) for n in numbers}) != 1:
-            raise HeadcountError("the quoted headcount is a range that spans more than one LinkedIn band")
-        return {"employee_count": numbers[0], "qualifier": "range", "employee_range": band(numbers[0])}
-    found = {}
-    for pattern in (_COUNT, _OF_COUNT):
+        low, high = (int(match[key].replace(",", "")) for key in ("low", "high"))
+        if not _year(match["low"]) and not _year(match["high"]):
+            ranges.append((match.start("low"), match.end("high")))
+            candidates[match.start("low")] = (low, "range", high)
+    for pattern in (_COUNT, _OF_COUNT, _KIND_COUNT):
         for match in pattern.finditer(quote):
+            at = match.start("count")
+            if _year(match["count"]) or any(low <= at < high for low, high in ranges):
+                continue
             count = int(match["count"].replace(",", ""))
-            qualifier = " ".join((match["qualifier"] or "").lower().split()) or ("more than" if match["plus"] else "")
-            found[(count, qualifier)] = match.start()
-    if not found:
+            qualifier = " ".join((match.groupdict().get("qualifier") or "").lower().split()) or (
+                "more than" if match.groupdict().get("plus") else "")
+            previous = candidates.get(at)
+            if previous is None or not previous[1] and qualifier:
+                candidates[at] = (count, qualifier, None)
+    if not candidates:
         raise HeadcountError("the quote states no headcount of the company's employees (a number followed by "
                              "employees, staff or people, or 'a workforce of' a number)")
-    if len({count for count, _ in found}) != 1:
+    if len(candidates) != 1:
         raise HeadcountError("the quote states more than one headcount; quote the one sentence for the whole company")
-    count, qualifier = min(found, key=found.get)
+    (count, qualifier, high), = candidates.values()
+    if qualifier == "range":
+        if band(count) != band(high):
+            raise HeadcountError("the quoted headcount is a range that spans more than one LinkedIn band")
+        return {"employee_count": count, "qualifier": "range", "employee_range": band(count)}
     # The band follows the stated figure: "more than 5,000" is above 5,000, "nearly 1,000" is below 1,000.
     effective = count + 1 if re.fullmatch(_ABOVE, qualifier or "-", re.I) else (
         count - 1 if re.fullmatch(_BELOW, qualifier or "-", re.I) else count)

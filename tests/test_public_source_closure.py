@@ -76,6 +76,7 @@ class SavedRunCase(TestCase):
         self.icp = {"industry": "Software", "intent_signals": ["Announced a new data service"]}
         self.request_file = host.prepare_request(self.run_dir, self.icp, 5, 3600, public_company=True)
         (self.run_dir / host.ICP_FILE).write_text(json.dumps(self.icp))
+        arena_research_stop.save_approved(self.run_dir, self.approved)  # as tyche_arena.host.run does
         self.run_file = self.run_dir / "results.json"
         self.env = {"TYCHE_REQUEST_FILE": str(self.request_file), "TYCHE_PARALLEL_WORKERS": "1",
                     "TYCHE_RUN_STARTED_AT": datetime.now(timezone.utc).isoformat(), "TYCHE_WIND_DOWN_SECONDS": "120",
@@ -249,6 +250,39 @@ class PublicSourceClosureTests(SavedRunCase):
         self.assertEqual(pacing.refusal(self.run_file, snapshot={}), "sources_exhausted")
         self.assertIsNone(pacing.refusal(self.run_file, snapshot={}, final_review=True))
 
+    def test_source_closure_binds_the_whole_approved_list(self):
+        environment = dict(self.env, TYCHE_FINALIZATION_ONLY="0")
+        self.research(environment, [0, 1], accept=False)
+        urls = sorted(item["payload"]["url"] for item in APPROVED)
+        event = {"cause": "sources_exhausted", "published_count": 0}
+        with self.assertRaisesRegex(ValueError, "every page of the run's approved list"):
+            arena_research_stop.write(self.run_file, dict(event, approved_urls=urls[:1]))
+        arena = host.ArenaHost(None, self.run_dir, {}, 0, 0, None, None, public_company_requests=APPROVED)
+        self.assertEqual(arena.sourcing_exhausted(self.run_file), "approved_sources_exhausted")
+        record_file = self.run_dir / arena_research_stop.FILE
+        record = json.loads(record_file.read_text())
+        self.assertEqual(pacing.closure(self.run_file)["approved_urls"], urls)
+        # A record naming only part of the list, or a list changed after closure, is refused when read.
+        record_file.write_text(json.dumps(dict(record, approved_urls=urls[:1])))
+        with self.assertRaisesRegex(ValueError, "every page"):
+            pacing.closure(self.run_file)
+        self.assertEqual(self.overview()["stop"], "repair_state")
+        record_file.write_text(json.dumps(record))
+        approved_file = self.run_dir / arena_research_stop.APPROVED_FILE
+        arena_research_stop.save_approved(self.run_dir, APPROVED[:1])
+        with self.assertRaisesRegex(ValueError, "approved list"):
+            pacing.closure(self.run_file)
+        # A run without an approved public-company list (not the public profile) cannot hold this record.
+        approved_file.unlink()
+        with self.assertRaisesRegex(ValueError, "has none"):
+            pacing.closure(self.run_file)
+        record_file.unlink()
+        with self.assertRaisesRegex(ValueError, "has none"):
+            arena_research_stop.write(self.run_file, dict(event, approved_urls=urls))
+        self.assertEqual(arena.sourcing_exhausted(self.run_file), "approved_sources_exhausted")
+        self.assertFalse(record_file.exists())
+        self.assertEqual(self.overview()["stop"], "continue")
+
     def test_public_profile_without_an_employee_band_still_stops_after_one_review(self):
         def research(environment):
             return self.research(environment, [0, 1])
@@ -371,16 +405,31 @@ class PageHeadcountTests(SavedRunCase):
         import page_headcount
         from tyche_arena.output import BUCKETS
         self.assertEqual([label for _, _, label in page_headcount.BANDS], list(BUCKETS))
-        bands = {HEADCOUNT: "1,001-5,000", "Acme has more than 2,000 employees worldwide.": "1,001-5,000",
-                 "We employ approximately 450 people.": "201-500", "Our workforce of 12,500 spans 30 countries.": "10,001+",
-                 "nearly 1,000 employees": "501-1,000", "over 5,000 employees": "5,001-10,000",
-                 "a team of 120-180 employees": "51-200", "headcount was 980": "501-1,000",
-                 "We have 15 employees and 1,405 customers.": "11-50"}
+        bands = {
+            HEADCOUNT: "1,001-5,000",
+            "Between 2021 and 2024 our team grew to 300 employees.": "201-500",  # the years are not a range
+            "1,405 full-time employees and 200 contractors": "1,001-5,000",  # contractors are not counted
+            "We have approximately 1,400 employees.": "1,001-5,000",
+            "We serve 1,000 credit unions, over 100 banks and 10,000+ customers with 450 employees.": "201-500",
+            "Acme has 10,000+ employees.": "10,001+",
+            "Acme has more than 2,000 employees worldwide.": "1,001-5,000",
+            "We employ approximately 450 people.": "201-500",
+            "Our workforce of 12,500 spans 30 countries.": "10,001+",
+            "nearly 1,000 employees": "501-1,000",
+            "over 5,000 employees": "5,001-10,000",
+            "a team of 120-180 employees": "51-200",
+            "headcount was 980": "501-1,000",
+            "In 2024, 2,025 employees joined.": "1,001-5,000",  # a thousands comma makes it a count
+            "We have 15 employees and 1,405 customers.": "11-50",
+        }
         for sentence, band in bands.items():
             with self.subTest(sentence=sentence):
                 self.assertEqual(page_headcount.parse(sentence)["employee_range"], band)
-        for sentence in ("thousands of employees", "between 1,000 and 2,000 employees", "We rely on 300 contractors.",
-                         "1,405 employees and contractors", "Founded in 2010, Acme is growing.",
-                         "we had 1,405 full-time employees and 210 part-time employees", "a team of 1 employee"):
+        for sentence in ("In fiscal 2025 employees received stock awards.",  # a year, not a headcount
+                         "We had 1,405 full-time and 120 part-time employees.",  # two counts
+                         "we had 1,405 full-time employees and 210 part-time employees",
+                         "We serve 1,000 credit unions, over 100 banks and 10,000+ customers.",  # no people word
+                         "thousands of employees", "between 1,000 and 2,000 employees", "We rely on 300 contractors.",
+                         "1,405 employees and contractors", "Founded in 2010, Acme is growing.", "a team of 1 employee"):
             with self.subTest(sentence=sentence), self.assertRaises(page_headcount.HeadcountError):
                 page_headcount.parse(sentence)

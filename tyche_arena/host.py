@@ -915,6 +915,8 @@ def run(icp, *, assigned_model=None, public_company_requests=None):
     run_file = run_dir / "results.json"
     request_file = prepare_request(run_dir, icp, limit, research_seconds, public_company=public_company_requests is not None)
     (run_dir / ICP_FILE).write_text(json.dumps(icp), encoding="utf-8")
+    if public_company_requests is not None:
+        pacing.research_stop.save_approved(run_dir, public_company_requests)
     if public_company_requests is None:
         for position, lane in worker_lanes(icp, evaluation_date(), RESEARCH_WORKERS).items():
             (run_dir / WORKER_LANE_FILE.format(position)).write_text(lane, encoding="utf-8")
