@@ -1,4 +1,5 @@
 import contextlib
+import copy
 import json
 import tempfile
 import time
@@ -21,6 +22,25 @@ class PublicCompanySourceTests(TestCase):
         self.task = {"type": "lead_research", "icp": {"industry": "software", "intent_signals": ["Announced a new data service"]}}
         self.approved = [source("https://company.example/news/first.html"),
                          source("https://company.example/about/second.htm")]
+
+    def test_lookup_prices_an_approved_page_at_the_base_scrape_tariff(self):
+        import provider_pricing
+
+        broker = Broker("/tmp/test-tyche.socket", time.monotonic()+60, public_company_requests=self.approved)
+        body, code = broker.execute({"operation": "describe", "tool": "firecrawl_scrape"}, lambda _raw: None)
+        self.assertEqual((code, body["status"], len(body["results"])), (0, "ok", 1))
+        contract = body["results"][0]
+        self.assertEqual(provider_pricing.call_credits(contract, self.approved[0]["payload"]), 0.02)
+        self.assertEqual(provider_pricing.call_credits(contract, self.approved[0]["payload"], 0.02), 0.02)
+        with self.assertRaises(ValueError):
+            provider_pricing.call_credits(contract, self.approved[0]["payload"], 0.01)
+        bundled = json.loads((Path(host.__file__).with_name("catalog.json")).read_text())["tools"]["firecrawl_scrape"]
+        self.assertIsNone(bundled["pricing"]["creditsPerUnit"])  # the bundled catalog stays the provider's text tariff
+        changed = copy.deepcopy(bundled)
+        changed["pricing"]["summary"] = "JSON format adds 0.05 Deepline credits per page."
+        with self.assertRaises(ValueError):
+            Broker("/tmp/test-tyche.socket", time.monotonic()+60,
+                   catalog={"firecrawl_scrape": changed}, public_company_requests=self.approved)
 
     def test_normal_entry_point_passes_trusted_profile(self):
         with mock.patch.object(host, "run", return_value=[]) as run:

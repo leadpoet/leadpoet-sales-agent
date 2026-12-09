@@ -110,6 +110,25 @@ def public_company_sources(requests):
     return sources
 
 
+PLAIN_HTML_SUMMARY = "Base scrape is 0.02 Deepline credits per page."
+PLAIN_HTML_CREDITS = 0.02
+
+
+def _plain_html_contract(contract):
+    """Give the approved plain HTML scrape its whole-call price.
+
+    The catalog states this tariff only as text, so the lookup tool could not price an approved
+    request and refused every one before any paid call. The approved payloads use none of the
+    options that add charges, so one base page is the whole call: 0.02 credits, the price the
+    Arena host verifies with the payer.
+    """
+    pricing = contract.get("pricing") if isinstance(contract, dict) else None
+    if (not isinstance(pricing, dict) or pricing.get("unit") != "call" or pricing.get("summary") != PLAIN_HTML_SUMMARY
+            or pricing.get("creditsPerUnit") not in (None, PLAIN_HTML_CREDITS)):
+        raise ValueError("public company sources require the plain HTML base scrape tariff")
+    return {**contract, "pricing": {**pricing, "creditsPerUnit": PLAIN_HTML_CREDITS}}
+
+
 def _source_key(parameters):
     return json.dumps(parameters, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
@@ -130,7 +149,7 @@ class Broker:
         if public_company_requests is not None:
             sources = public_company_sources(public_company_requests)
             self.public_source_keys = frozenset(_source_key(item) for item in sources)
-            self.catalog = {name: self.catalog[name] for name in {item["tool"] for item in sources}}
+            self.catalog = {name: _plain_html_contract(self.catalog[name]) for name in {item["tool"] for item in sources}}
         if type(initial_calls) is int:
             initial_calls = {"deepline": initial_calls, "scrapingdog": 0}
         if (not isinstance(initial_calls, dict) or set(initial_calls) != set(PROVIDERS)
