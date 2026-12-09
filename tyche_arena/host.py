@@ -45,7 +45,7 @@ DEFAULT_WALL_CLOCK_SECONDS = 45 * 60
 EXIT_MARGIN_SECONDS = 150
 FINAL_REVIEW_RESERVE_SECONDS = runner.FINALIZATION_SECONDS
 PUBLISH_INTERVAL_SECONDS = 2
-MODEL_GUARD_DENIALS = {"budget_exhausted", "budget_paced", "quota_exceeded_openrouter_reserve"}
+MODEL_GUARD_DENIALS = {"budget_exhausted", "budget_paced", "quota_exceeded_openrouter_reserve", "sources_exhausted"}
 MAX_TRANSIENT_WORKER_FAILURES = 20
 # Public-company profile only: consecutive Codex sessions that could not use the TYCHE tools (they exited normally
 # without a successful call, or Codex reported an MCP startup or tool failure) before the host stops (Dec 9 job
@@ -545,11 +545,30 @@ class ArenaHost:
 
     def sourcing_exhausted(self, run_file):
         """Public-company profile: the reason no research session can add evidence, once every approved request
-        has been attempted (the lookup tool refuses a repeated request and the profile allows no other source)."""
+        has been attempted (the lookup tool refuses a repeated request and the profile allows no other source).
+
+        It closes research with the run's research stop record (cause sources_exhausted), so the stop check becomes
+        a delivery stop and the final review can approve what the saved evidence supports. The record is
+        re-verified against the saved attempts whenever it is read."""
         if self.public_company_requests is None:
             return None
-        return "approved_sources_exhausted" if approved_requests_attempted(
-            run_file, self.public_company_requests) else None
+        try:
+            stopped = pacing.closure(run_file)
+        except (OSError, ValueError, KeyError, TypeError):
+            stopped = None
+        if stopped is not None:
+            return "approved_sources_exhausted" if stopped["cause"] == pacing.research_stop.SOURCES_EXHAUSTED else None
+        if not approved_requests_attempted(run_file, self.public_company_requests):
+            return None
+        try:
+            pacing.research_stop.write(run_file, {
+                "cause": pacing.research_stop.SOURCES_EXHAUSTED, "published_count": pacing.published_count(run_file),
+                "approved_urls": sorted({item["payload"]["url"] for item in self.public_company_requests})})
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            # Without the record the final review cannot deliver, and the supervisor stops after it.
+            print(json.dumps({"tyche_arena_source_closure_error": type(exc).__name__, "detail": str(exc)[:300]}),
+                  file=sys.stderr, flush=True)
+        return "approved_sources_exhausted"
 
     def _public_session_stop(self, calls_before, code, receipt):
         """Public-company profile: why the host must not relaunch this session, or None.
@@ -747,32 +766,17 @@ class ArenaHost:
         return status, execution
 
 
-_ROUTE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}")
-
-
 def approved_requests_attempted(run_file, requests):
-    """True when every approved public-company page has a saved lookup attempt in this run.
-
-    An unsent local refusal (config_error before any paid call) does not count: the lookup tool lets the model
-    send that request again. Unreadable state counts as not attempted, so research is never cut short by it."""
+    """True when every approved public-company page has a saved lookup attempt in this run
+    (arena_research_stop.attempted_urls). Unreadable state counts as not attempted, so research is never cut short
+    by it."""
     run_file = Path(run_file)
     try:
         wanted = {item["payload"]["url"] for item in requests}
-        routes = json.loads(run_file.read_text(encoding="utf-8")).get("routes") or []
+        document = json.loads(run_file.read_text(encoding="utf-8"))
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return False
-    attempted = set()
-    for route in routes if isinstance(routes, list) else []:
-        if (not isinstance(route, dict) or route.get("provider") != "deepline" or route.get("tool") != "firecrawl_scrape"
-                or route.get("provider_status") == "config_error" and not route.get("paid_calls")
-                or not isinstance(route.get("route_id"), str) or not _ROUTE_ID.fullmatch(route["route_id"])):
-            continue
-        try:
-            saved = json.loads((run_file.parent / "receipts" / (route["route_id"] + ".json")).read_text(encoding="utf-8"))
-            attempted.add(saved["attempt"]["request"]["payload"]["url"])
-        except (OSError, ValueError, KeyError, TypeError):
-            continue
-    return bool(wanted) and wanted <= attempted
+    return bool(wanted) and wanted <= pacing.research_stop.attempted_urls(run_file, document)
 
 
 def later_signal_count(run_file):

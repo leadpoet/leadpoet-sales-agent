@@ -15,8 +15,11 @@ For a licensed public-company research run, the trusted host can pass
 `onlyMainContent=true`, `proxy="basic"` and `parsers=[]`. The assigned model captures each supplied
 page once through `tyche_lookup` and judges the evidence. Claims, reviews and final delivery
 use the normal Tyche tools. Unsupported qualifications can produce an empty company list. Once every
-supplied request has been attempted while research is still incomplete, the host runs one final review and
-then stops with `approved_sources_exhausted`. It also stops with `tools_unreachable` after two consecutive sessions that could not use the Tyche tools, stops after five consecutive failed sessions without a successful Tyche call, and does not retry a session the gateway refused with HTTP 402; each of these allows one final review first (for `tools_unreachable`, only when saved companies await it).
+supplied request has been attempted while research is still incomplete, the host closes research with a
+`sources_exhausted` research stop record (`arena-research-stop.json`, re-checked against the saved attempts when read),
+so the stop check allows delivery and one final review can deliver the companies the evidence supports. If that
+review does not deliver, the run stops with `approved_sources_exhausted`. Arena publishes a company only with the
+employee band of its LinkedIn company record, and the approved pages cannot supply one. It also stops with `tools_unreachable` after two consecutive sessions that could not use the Tyche tools, stops after five consecutive failed sessions without a successful Tyche call, and does not retry a session the gateway refused with HTTP 402; each of these allows one final review first (for `tools_unreachable`, only when saved companies await it).
 Codex exposes the tools only as `mcp__tyche__tyche_*`. The harness writes those names in its own prompts, hints, errors and tool descriptions; captured page and provider text is passed on byte-identical.
 
 For synthetic workflows the operator can pass a verified pre-turn checkpoint to `run_task`. The next model sees the original conversation and tools. The harness restores the simulated files, world and action history before the next call. An optional recorder receives the full tool result and the state before each decision, including the last state when inference fails. The operator controls storage and consent.

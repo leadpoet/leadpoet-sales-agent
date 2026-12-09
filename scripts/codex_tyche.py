@@ -399,10 +399,11 @@ def _supervise_worker(command, request_file, env, profile, *, host=None):
             write_worker_status(request_file, status)
             return 1
         # A host with a fixed source list (the Arena public-company profile) reports when every source has been
-        # tried. More research sessions cannot add evidence then: review once, and stop if delivery is still refused.
+        # tried, and closes research with a source-exhaustion stop record so the stop check allows delivery. More
+        # research sessions cannot add evidence then: review once, and stop if delivery is still refused.
         exhausted = getattr(host, 'sourcing_exhausted', None)
-        sources_exhausted = (exhausted(run_file) if callable(exhausted) and document is not None and stop == 'continue'
-                             else None)
+        sources_exhausted = (exhausted(run_file) if callable(exhausted) and document is not None and (
+            stop == 'continue' or progress.get('stop_reason') == 'sources_exhausted') else None)
         if sources_exhausted:
             if exhausted_finalized:
                 status = {'status': 'blocked', 'delivery_allowed': False, 'reason': sources_exhausted,
@@ -452,8 +453,8 @@ def _supervise_worker(command, request_file, env, profile, *, host=None):
                 + (f'If an exec cell emits the full review packet, use the first-line directive `// @exec: {{"max_output_tokens": {FINAL_REVIEW_TOOL_OUTPUT_TOKENS}}}`. '
                    if env.get('TYCHE_CODE_MODE') != '0' else '') +
                 'Reuse a complete saved packet and batch independent saved reads whose inputs you know. '
-                + ('Every approved source has been attempted, so no more research is possible: save your final '
-                   'judgments from the saved evidence, then return. ' if sources_exhausted else
+                + ('Every approved source has been attempted, so research is closed: judge the saved evidence and '
+                   'complete the final review for what it supports. ' if sources_exhausted else
                    'If corrections leave the target incomplete, save them and return; the supervisor will '
                    're-evaluate remaining time and budget before allowing more research.') if terminal else
                 'Use mcp__tyche__tyche_inspect first. Continue useful sourcing while budget and time remain, then review and deliver.')
