@@ -1464,13 +1464,15 @@ class ResearchTools:
             rows = saved.get("results", [])
         index = source.get("result_index")
         url = value.get("evidence_url", value.get("url"))
+
+        def url_key(raw):  # the comparison web_passage applies to a captured page's URL
+            parsed = urlsplit(raw or "")
+            return urlunsplit((parsed.scheme.casefold(), parsed.netloc.casefold(), parsed.path.rstrip("/"),
+                               parsed.query, ""))
+
+        def row_url(row):
+            return row.get("evidence_url") or row.get("url") or row.get("company_linkedin_url")
         if index is None:
-            def url_key(raw):
-                parsed = urlsplit(raw or "")
-                return urlunsplit((parsed.scheme.casefold(), parsed.netloc.casefold(), parsed.path.rstrip("/"),
-                                   parsed.query, ""))
-            def row_url(row):
-                return row.get("evidence_url") or row.get("url") or row.get("company_linkedin_url")
             candidates = [i for i, row in enumerate(rows) if isinstance(row, dict)]
             if url is not None:
                 matched = [i for i in candidates if url_key(row_url(rows[i])) == url_key(url)]
@@ -1490,10 +1492,9 @@ class ResearchTools:
             raise ValueError(f"Evidence source {rid!r} names {', '.join(f'{k}={source[k]!r}' for k in conflicts)}, "
                              f"but that saved receipt records {', '.join(f'{k}={saved.get(k)!r}' for k in conflicts)}. "
                              f"Select the result with {{ref: '{rid}:{index}'}} and omit source; no replacement was chosen.")
-        row = rows[index]
-        saved_url = row.get("evidence_url") or row.get("url") or row.get("company_linkedin_url")
+        saved_url = row_url(rows[index])
         for key in ("url", "evidence_url"):
-            if key in value and value[key] != saved_url:
+            if key in value and url_key(value[key]) != url_key(saved_url):
                 raise ValueError(f"Evidence {key} {value[key]!r} is not the URL of saved result {rid}:{index} "
                                  f"({saved_url!r}). Select the result that was captured at that URL with {{ref}}; "
                                  "no replacement was chosen.")
@@ -1990,9 +1991,14 @@ class ResearchTools:
             selections += [e for c in item.get("qualification_checks", []) + item.get("supporting_findings", [])
                            for e in c.get("evidence", [])]
             for value in selections:
-                if "ref" not in value:
+                if not isinstance(value, dict):
                     continue
-                rid = refs(value["ref"]).split(":")[0]
+                if "ref" in value:
+                    rid = refs(value["ref"]).split(":")[0]
+                elif isinstance(value.get("source"), dict) and isinstance(value["source"].get("route_id"), str):
+                    rid = value["source"]["route_id"]  # saved as {ref} by _receipt_reference
+                else:
+                    continue
                 if rid in routes or rid in closed:
                     continue
                 saved = self._receipt(rid)["result"]

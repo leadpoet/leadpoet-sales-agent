@@ -45,7 +45,7 @@ class ReceiptMetadataCase(SavedRunCase):
         fit.update(changes)
         return fit
 
-    def accept(self, tools, refs, account_fit, *, company=None, headcount=HEADCOUNT):
+    def accept(self, tools, refs, account_fit, *, company=None, headcount=HEADCOUNT, industries=None):
         launch, about, filing = refs
         details = {"canonical_name": "Acme Data Inc.", "domain": TARGET, "website": "https://acme-data.example",
                    "hq_state": "Texas", "hq_country": "United States", "industry": "Data and Analytics",
@@ -59,7 +59,7 @@ class ReceiptMetadataCase(SavedRunCase):
                 "company": details,
                 "qualification_checks": [
                     {"criterion_id": "icp:industries", "status": "pass", "claim": "Acme Data Inc. is a software company.",
-                     "evidence": [{"ref": about, "text": ABOUT}]},
+                     "evidence": industries or [{"ref": about, "text": ABOUT}]},
                     {"criterion_id": "signal:0", "status": "pass",
                      "claim": "Acme Data Inc. announced DataStream, a new data service, on November 12, 2026.",
                      "evidence": [{"ref": launch, "event_date": "2026-11-12", "text": LAUNCH}]}]}
@@ -141,6 +141,44 @@ class ReceiptMetadataTests(ReceiptMetadataCase):
             "inputs": dict(APPROVED[0]["payload"], url="https://acme-data.example/careers")}]})
         self.assertEqual((lookup["lookups"][0]["status"], lookup["lookups"][0]["error"]["code"]),
                          ("config_error", "outside_public_company_sources"))
+
+
+    def test_evidence_named_by_route_closes_its_page_and_compares_urls_like_web_passage(self):
+        environment = dict(self.env, TYCHE_FINALIZATION_ONLY="0")
+        refs = self.captured(environment)
+        tools = self.tools(environment)
+        about_route = refs[1].split(":")[0]
+        loose_url = ABOUT_URL.replace("https://acme-data.example", "https://ACME-DATA.example") + "/"
+        reviewed = self.accept(tools, refs, self.source_fit(refs[1], evidence_url=loose_url),
+                               industries=[{"source": {"route_id": about_route}, "text": ABOUT}])
+        self.assertEqual(reviewed["progress"]["summary"]["accepted_companies"], 1)
+        row = json.loads(self.run_file.read_text())["accepted"][0]
+        self.assertEqual(row["account_fit"]["evidence_url"], ABOUT_URL)  # the captured URL, not the model's form
+        frontier = {r["route_id"]: r["state"] for r in
+                    json.loads(self.run_file.read_text())["stop_audit"]["route_frontier"]}
+        # Cited only through source.route_id, the single-page lookup is still closed as reviewed.
+        self.assertEqual(frontier[about_route], "exhausted")
+
+
+class InvisibleMarkHeadcountTests(ReceiptMetadataCase):
+    def setUp(self):
+        super().setUp()
+        marked = mock.patch.dict(PAGES, {FILING_URL: (PAGES[FILING_URL][0], PAGES[FILING_URL][1],
+                                                      FILING.replace("1,405", "1,\u200b405"))})
+        marked.start()
+        self.addCleanup(marked.stop)
+
+    def test_a_mark_inside_the_number_does_not_change_the_band(self):
+        import page_headcount
+        environment = dict(self.env, TYCHE_FINALIZATION_ONLY="0")
+        refs = self.captured(environment)
+        reviewed = self.accept(self.tools(environment), refs, self.source_fit(refs[1]))
+        self.assertEqual(reviewed["progress"]["summary"]["accepted_companies"], 1)
+        company = json.loads(self.run_file.read_text())["accepted"][0]["company"]
+        evidence = company["employee_count_evidence"]
+        self.assertEqual((evidence["text"], evidence["employee_count"], company["employee_range"]),
+                         (HEADCOUNT.replace("1,405", "1,\u200b405"), 1405, "1,001-5,000"))
+        self.assertEqual(page_headcount.evidence_errors(company, "accepted[0].company", run_file=self.run_file), [])
 
 
 class HeldRefusalTests(ReceiptMetadataCase):

@@ -8,6 +8,8 @@ spanning bands, more than one number tied to people or a kind of employment, a c
 contractors only. A bare 1900-2100 without a thousands comma is a year, never a headcount."""
 import re
 
+from source_receipts import quote_form
+
 BANDS = ((2, 10, "2-10"), (11, 50, "11-50"), (51, 200, "51-200"), (201, 500, "201-500"), (501, 1000, "501-1,000"),
          (1001, 5000, "1,001-5,000"), (5001, 10000, "5,001-10,000"), (10001, None, "10,001+"))
 _NUMBER = r"\d{1,3}(?:,\d{3})+(?!\d)|\d+(?![\d,])"
@@ -51,6 +53,9 @@ def parse(quote):
     """{employee_count, qualifier, employee_range} read from the quoted sentence, or HeadcountError."""
     if not isinstance(quote, str) or not quote.strip():
         raise HeadcountError("quote the sentence that states the company's headcount")
+    # Read under the evidence quote normalization: a soft hyphen or zero-width mark inside "1,405" would otherwise
+    # split the number, and a non-breaking space or typographic dash would hide a range.
+    quote = quote_form(quote)
     if _VAGUE.search(quote):
         raise HeadcountError("the quote gives no exact headcount ('thousands of' and similar do not set a band)")
     if _CONTRACTORS.search(quote):
