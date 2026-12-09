@@ -115,7 +115,7 @@ class SandboxedTools:
         return {"status": "recovery_required" if can_reconnect else "operationally_blocked",
                 "delivery_allowed": False, "reason": redact(reason), "child_exit_code": child.poll(),
                 "reconnects": self.restarts, "request_outcome": "unknown; no request replayed",
-                "next": ("Call tyche_inspect() to reconnect to the same run, then recover saved pending receipts. Never repeat an uncertain paid lookup."
+                "next": ("Call mcp__tyche__tyche_inspect() to reconnect to the same run, then recover saved pending receipts. Never repeat an uncertain paid lookup."
                          if can_reconnect else "Preserve the run and ledger and report this runtime blocker. Repeating research or finalization cannot repair the connection.")}
 
     @staticmethod
@@ -181,16 +181,16 @@ def serve(session, incoming=sys.stdin, outgoing=sys.stdout, *, tools=TOOLS):
     def call(ident, params):
         if getattr(session, "path", None) and budget_guard.stop_requested(session.path):
             send({"jsonrpc": "2.0", "id": ident,
-                  "result": {"content": [{"type": "text", "text": callable_tool_names(budget_guard.STOP_MESSAGE)}],
-                             "isError": True}})
+                  "result": {"content": [{"type": "text", "text": budget_guard.STOP_MESSAGE}], "isError": True}})
             return
         try:
             if isinstance(session, SandboxedTools):
                 result = session.call(params.get("name"), params.get("arguments", {}), params.get("_meta", {}))
             else:
                 result = session.call(params.get("name"), params.get("arguments", {}))
-            text = callable_tool_names(json.dumps(result, ensure_ascii=True, allow_nan=False))
-            response = {"content": [{"type": "text", "text": text}], "isError": False}
+            # Results are passed on unchanged: they carry captured page and provider text, which stays byte-identical.
+            # Guidance the harness writes into them names the tools as callable at its source.
+            response = {"content": [{"type": "text", "text": json.dumps(result, ensure_ascii=True, allow_nan=False)}], "isError": False}
             with lock:
                 for key in [key for key in refused if key[0] == params.get("name")]:
                     del refused[key]
@@ -204,8 +204,8 @@ def serve(session, incoming=sys.stdin, outgoing=sys.stdout, *, tools=TOOLS):
                     count = refused[key] = refused.get(key, 0) + 1
             except Exception:
                 pass
-            response = {"content": [{"type": "text", "text": callable_tool_names(
-                text + (REPEATED_REFUSAL_NOTE.format(count=count) if count >= 3 else ""))}], "isError": True}
+            response = {"content": [{"type": "text", "text": text + (REPEATED_REFUSAL_NOTE.format(count=count)
+                                                                   if count >= 3 else "")}], "isError": True}
         send({"jsonrpc": "2.0", "id": ident, "result": response})
 
     pool = ThreadPoolExecutor(max_workers=3)
@@ -237,7 +237,7 @@ def serve(session, incoming=sys.stdin, outgoing=sys.stdout, *, tools=TOOLS):
             elif method == "ping":
                 result = {}
             elif method == "tools/list":
-                # Descriptions name the other tools as the model must call them (mcp__tyche__tyche_*).
+                # Descriptions are harness text: they name the other tools as the model must call them.
                 result = {"tools": [{"name": name, "description": callable_tool_names(description),
                                      "inputSchema": json.loads(callable_tool_names(json.dumps(schema))),
                                      "annotations": {"destructiveHint": False, "openWorldHint": True}}

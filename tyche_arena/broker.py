@@ -88,6 +88,33 @@ class BrokerRefusal(BrokerError):
         super().__init__("Arena refused operation: " + code)
 
 
+PUBLIC_PAGE_SUFFIXES = frozenset({"htm", "html", "shtml", "xhtml", "asp", "aspx", "php", "jsp", "cfm"})
+
+
+def public_html_page_url(value):
+    """True for an exact https company page URL the public-company profile may fetch.
+
+    Mirrors the gateway's rule (Bittensor-subnet lead_order_vault/standing_credit.py public_html_page_url, 9391102f3):
+    the last path segment may have no file suffix (an ordinary page or directory) or a web-page suffix; documents,
+    feeds, images, dotfiles, queries and fragments are refused."""
+    if not isinstance(value, str) or len(value) > 2048 or any(char.isspace() for char in value):
+        return False
+    try:
+        url = urlsplit(value)
+        if not (url.scheme == "https" and url.hostname and url.username is None and url.password is None
+                and not url.query and not url.fragment):
+            return False
+    except ValueError:
+        return False
+    name = url.path.rsplit("/", 1)[-1]
+    if name.startswith("."):
+        return False
+    _, dot, suffix = name.rpartition(".")
+    if not dot or not suffix.isalnum():
+        return True
+    return suffix.lower() in PUBLIC_PAGE_SUFFIXES
+
+
 def public_company_sources(requests):
     """Freeze the host's exact public-company HTML requests before starting a session."""
     if not isinstance(requests, list) or not 1 <= len(requests) <= 16:
@@ -99,9 +126,8 @@ def public_company_sources(requests):
             raise ValueError("public company sources require an exact firecrawl_scrape request")
         payload = item["payload"]
         url = payload.get("url") if isinstance(payload, dict) else None
-        if (not Broker._valid_https_url(url) or "?" in url or not urlsplit(url).path.lower().endswith((".html", ".htm"))
-                or url in urls):
-            raise ValueError("public company sources require distinct HTTPS company HTML URLs")
+        if not public_html_page_url(url) or url in urls:
+            raise ValueError("public company sources require distinct HTTPS company page URLs")
         frozen = {"url": url, "formats": ["markdown"], "onlyMainContent": True, "proxy": "basic", "parsers": []}
         if payload != frozen or payload.get("onlyMainContent") is not True:
             raise ValueError("public company source parameters differ from the plain HTML profile")

@@ -1,4 +1,5 @@
 """Dec 9 public-company job 3f9ec635: bare tool names and relaunched sessions that could not progress."""
+import ast
 import io
 import json
 import re
@@ -50,24 +51,80 @@ class ToolNameTests(TestCase):
                 self.assertIsNone(BARE.search(text), BARE.findall(text)[:5])
         self.assertIsNone(BARE.search(runner.standing_instructions()))
 
-    def test_every_prompt_reaches_codex_with_callable_names(self):
-        prompts = ["Use tyche_inspect first. Continue useful sourcing.", host.BONUS_PASS_PROMPT]
+    def test_public_tool_reference_matches_the_codex_tool_mode(self):
+        direct = research_tools.native_tool_card(code_mode=False)
+        self.assertNotIn("exec", direct)
+        self.assertIn("direct tool calls, not shell commands", direct)
+        self.assertIn("mcp__tyche__tyche_lookup({checks})", direct)
+        self.assertNotIn("tools.", direct)
+        self.assertIn("TYCHE's native tools in exec", research_tools.native_tool_card())  # code mode unchanged
+        with mock.patch.object(host, "CODE_MODE", False):
+            self.assertIn(direct, host.instructions(APPROVED))
+        with mock.patch.object(host, "CODE_MODE", True):
+            self.assertIn(research_tools.native_tool_card(), host.instructions(APPROVED))
+
+    def test_harness_string_literals_use_callable_names(self):
+        """Guidance the code writes (prompts, next hints, errors) names tools as callable at its source, so tool
+        replies need no rewriting. Exact tool names (comparisons, keys) and docstrings are allowed."""
+        root = Path(host.__file__).resolve().parents[1]
+        scripts = root / ".agents/skills/lead-sourcing/scripts"
+        files = [*scripts.glob("*.py"), *(root / "tyche_arena").glob("*.py"), *(root / "scripts").glob("*.py")]
+        found = []
+        for path in files:
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            docstrings = {id(node.value) for node in ast.walk(tree) if isinstance(node, ast.Expr)
+                          and isinstance(node.value, ast.Constant)}
+            for node in ast.walk(tree):
+                if (isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docstrings
+                        and node.value not in research_tools.TOOLS and BARE.search(node.value)):
+                    found.append(f"{path.name}:{node.lineno}")
+        self.assertEqual(found, [])
+
+    def test_harness_hints_use_callable_names(self):
         with tempfile.TemporaryDirectory() as tmp:
-            for prompt in prompts:
-                seen = self._codex_once(Path(tmp), prompt, b"done\n", 0)[0]
-                self.assertIn("mcp__tyche__tyche_inspect", seen)
-                self.assertIsNone(BARE.search(seen))
+            from tyche_arena.tools import ArenaResearchTools
+            result = ArenaResearchTools(Path(tmp) / "results.json").call("tyche_inspect", {})
+        self.assertEqual(result, {"status": "not_started", "next": "Use mcp__tyche__tyche_start with the interpreted request"})
 
-    def test_tool_server_descriptions_and_results_use_callable_names(self):
-        class Session:
-            def call(self, name, arguments):
-                if name == "tyche_finish":
-                    return {"status": "needs_research", "next": "Review pending sources with tyche_review, then tyche_finish."}
-                raise ValueError("Use tyche_inspect(field='requirements') first.")
+    def test_captured_text_and_approved_payloads_stay_byte_identical(self):
+        page = "Developer docs: call tyche_inspect(ref) or tyche_review to read saved pages."
+        with tempfile.TemporaryDirectory() as tmp:
+            receipt = Path(tmp) / "receipts" / "lookup-a.json"
+            receipt.parent.mkdir()
+            receipt.write_text(json.dumps({"provider_response": {"body": {"markdown": page}}, "rows": [
+                {"evidence_text": page}]}), encoding="utf-8")
+            stored = receipt.read_bytes()
 
-        messages = ({"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
-                    {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "tyche_finish", "arguments": {}}},
-                    {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "tyche_claim", "arguments": {}}})
+            class Session:
+                def call(self, name, arguments):
+                    if name == "tyche_inspect":
+                        return dict(json.loads(receipt.read_text(encoding="utf-8")), next="Quote it exactly.")
+                    raise ValueError("Closest captured text: " + json.dumps(page))
+
+            replies = self.serve(Session(), [
+                {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "tyche_inspect", "arguments": {}}},
+                {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "tyche_review", "arguments": {}}}])
+            returned = json.loads(replies[1]["content"][0]["text"])
+            self.assertEqual(returned["rows"][0]["evidence_text"], page)
+            self.assertEqual(returned["provider_response"]["body"]["markdown"], page)
+            self.assertEqual(replies[2]["content"][0]["text"], "Closest captured text: " + json.dumps(page))
+            self.assertEqual(receipt.read_bytes(), stored)
+        # An approved request whose URL contains a tool name reaches the model exactly as approved.
+        approved = [source("https://company.example/docs/tyche_inspect")]
+        self.assertIn(json.dumps(approved, ensure_ascii=True, sort_keys=True), host.instructions(approved))
+        with tempfile.TemporaryDirectory() as tmp:
+            prompt = "Choose evidence:\n" + json.dumps(approved, sort_keys=True)
+            self.assertEqual(self._codex_once(Path(tmp), prompt, b"done\n", 0)[0], prompt)
+
+    def test_tool_descriptions_use_callable_names(self):
+        replies = self.serve(object(), [{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}])
+        listed = json.dumps(replies[1])
+        self.assertEqual(sorted(tool["name"] for tool in replies[1]["tools"]), sorted(research_tools.TOOLS))
+        self.assertIsNone(BARE.search(listed.replace('"name": "', '"name": "x')))
+        self.assertIn("mcp__tyche__tyche_lookup", listed)
+
+    @staticmethod
+    def serve(session, messages):
         outgoing = io.StringIO()
 
         def incoming():  # keep input open until every call has replied, as Codex does
@@ -76,15 +133,8 @@ class ToolNameTests(TestCase):
             while outgoing.getvalue().count("\n") < len(messages) and time.monotonic() < until:
                 time.sleep(0.01)
 
-        tyche_tools.serve(Session(), incoming(), outgoing)
-        replies = {m["id"]: m["result"] for m in map(json.loads, outgoing.getvalue().splitlines())}
-        listed = json.dumps(replies[1])
-        self.assertEqual(sorted(tool["name"] for tool in replies[1]["tools"]), sorted(research_tools.TOOLS))
-        self.assertIsNone(BARE.search(listed.replace('"name": "', '"name": "x')))
-        self.assertIn("mcp__tyche__tyche_lookup", listed)
-        finished = json.loads(replies[2]["content"][0]["text"])
-        self.assertEqual(finished["next"], "Review pending sources with mcp__tyche__tyche_review, then mcp__tyche__tyche_finish.")
-        self.assertIn("mcp__tyche__tyche_inspect(field='requirements')", replies[3]["content"][0]["text"])
+        tyche_tools.serve(session, incoming(), outgoing)
+        return {m["id"]: m["result"] for m in map(json.loads, outgoing.getvalue().splitlines())}
 
     @staticmethod
     def _codex_once(run_dir, prompt, output, returncode):
@@ -143,12 +193,14 @@ class StallTests(TestCase):
 
     def supervise(self, supervisor_host, stop="continue"):
         document = {"stop_check": {"started_at": self.env["TYCHE_RUN_STARTED_AT"]}}
+        stops = list(stop) if isinstance(stop, list) else [stop]
         with mock.patch.object(runner, "saved_run", return_value=document), \
                 mock.patch.object(run_attempt, "recover_completed_attempts", return_value={"errors": []}), \
-                mock.patch.object(research_tools.ResearchTools, "_overview", return_value={"stop": stop}), \
+                mock.patch.object(research_tools.ResearchTools, "_overview",
+                                  side_effect=lambda: {"stop": stops.pop(0) if len(stops) > 1 else stops[0]}), \
                 mock.patch.object(runner, "research_deadline", return_value=None), \
                 mock.patch.object(runner, "research_close", return_value=None):
-            code = runner._supervise_worker(["codex", "exec", "Use tyche_inspect first."], self.request_file,
+            code = runner._supervise_worker(["codex", "exec", "Use mcp__tyche__tyche_inspect first."], self.request_file,
                                             self.env, self.run_dir, host=supervisor_host)
         return code, json.loads((self.run_dir / "worker-status.json").read_text())
 
@@ -301,6 +353,58 @@ class StallTests(TestCase):
         self.assertFalse(receipt["model_budget_refused"])
         seen, code, receipt = ToolNameTests._codex_once(self.run_dir, "prompt", b"exceeded retry limit\n", 1)
         self.assertFalse(receipt["model_budget_refused"])
+
+    def test_gateway_402_refusals_are_budget_refusals(self):
+        for output in (b"ERROR: unexpected status 402 Payment Required: {}\n",
+                       b"exceeded retry limit, last status: 402 Payment Required\n",
+                       b'{"error":{"code":"budget_refused"}}\n', b'{"error_code":"call_refused"}\n',
+                       b"HTTP/1.1 402 Payment Required\n"):
+            with self.subTest(output=output):
+                self.assertTrue(ToolNameTests._codex_once(self.run_dir, "p", output, 1)[2]["model_budget_refused"])
+        for output in (b"exceeded retry limit, last status: 429 Too Many Requests\n", b"read 4021 rows\n",
+                       b"status 502 Bad Gateway\n"):
+            with self.subTest(output=output):
+                self.assertFalse(ToolNameTests._codex_once(self.run_dir, "p", output, 1)[2]["model_budget_refused"])
+        execution, calls = self.run_once(self.host(), [self.session(code=1, model_budget_refused=True,
+                                                                    model_unavailable=True)] * 30)
+        self.assertEqual((execution["failure_kind"], calls), ("model_budget_refused", 1))
+
+    # A validated final review ends the run: the supervisor returns success and starts no further session.
+
+    def delivered(self, arena_host, stops, *, exhausted=False):
+        rows = [{"company_name": "Acme"}]
+        arena_host.publisher.publish.return_value = arena_host.publisher.current_rows.return_value = rows
+        seen = []
+
+        def once(runtime, environment, run_dir, prompt, remaining, receipt):
+            seen.append((environment["TYCHE_FINALIZATION_ONLY"], prompt))
+            receipt.update(model_unavailable=False, model_budget_refused=False)
+            return 0
+
+        validated = {"status": "validated", "delivery_allowed": True, "rows": rows}
+        with mock.patch.object(host, "_codex_once", side_effect=once), \
+                mock.patch.object(host, "final_review_status", return_value=validated), \
+                mock.patch.object(host, "approved_requests_attempted", return_value=exhausted), \
+                mock.patch.object(host, "BONUS_PASS", False):
+            code, status = self.supervise(arena_host, stop=stops)
+        return code, status, seen
+
+    def test_review_handoff_then_fresh_final_review_delivers_and_stops(self):
+        code, status, seen = self.delivered(self.host(public=False), ["continue", "target_met"])
+        self.assertEqual((code, status["status"], status["delivery_allowed"]), (0, "complete", True))
+        self.assertEqual([phase for phase, _ in seen], ["0", "1"])
+        self.assertIn("Research has stopped", seen[1][1])
+
+    def test_continuation_final_review_delivers_and_stops(self):
+        for public in (False, True):
+            with self.subTest(public=public):
+                code, status, seen = self.delivered(self.host(public=public), ["target_met"])
+                self.assertEqual((code, status["reason"], [phase for phase, _ in seen]), (0, "verified_final_review", ["1"]))
+                self.assertIn("Continue the SAME saved run", seen[0][1])
+
+    def test_exhausted_public_sources_that_validate_deliver_and_stop(self):
+        code, status, seen = self.delivered(self.host(public=True), ["continue"], exhausted=True)
+        self.assertEqual((code, status["delivery_allowed"], [phase for phase, _ in seen]), (0, True, ["1"]))
 
     def test_successful_call_count(self):
         run_file = self.run_dir / "results.json"

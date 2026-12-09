@@ -27,7 +27,7 @@ from .output import (ICP_FILE, LATER_SIGNAL, _registrable_host, companies, compa
 import budget_guard
 import confirmed_leads
 import run_attempt
-from research_tools import ResearchTools, SOURCE_TEXT_PAGE_SIZE, tolerant_arguments
+from research_tools import ResearchTools, SOURCE_TEXT_PAGE_SIZE, callable_name, tolerant_arguments
 from source_receipts import quote_form
 import tyche_tools
 from validate_run import (BONUS_PASS_APPROACH, _company_key, company_domain, signal_request_errors,
@@ -765,7 +765,7 @@ class ArenaResearchTools(ResearchTools):
     def _export(self):
         result = final_review_status(self.path)
         if not result["delivery_allowed"]:
-            return {**result, "next": "Correct saved findings through tyche_review, then request the current final review packet."}
+            return {**result, "next": "Correct saved findings through mcp__tyche__tyche_review, then request the current final review packet."}
         try:
             run_attempt.finalize_run(self.path)
         except (OSError, ValueError, KeyError, TypeError) as exc:
@@ -952,7 +952,7 @@ class ArenaResearchTools(ResearchTools):
         later-signal check to an accepted company, close lookups or approve a confirmation packet. Every other change
         is refused before anything is saved."""
         if name not in BONUS_PASS_TOOLS:
-            raise ValueError(BONUS_PASS_REFUSAL.format(reason=f"{name} is not available in the bonus pass."))
+            raise ValueError(BONUS_PASS_REFUSAL.format(reason=f"{callable_name(name)} is not available in the bonus pass."))
         arguments = tolerant_arguments(name, copy.deepcopy(arguments)) if isinstance(arguments, dict) else {}
         document = self._document()
         accepted = {_company_key(row): row for row in document.get("accepted") or []}
@@ -1065,7 +1065,7 @@ class ArenaResearchTools(ResearchTools):
         judge_note = {"judge_unreachable": unreachable,
                       "judge_next": "Leadpoet's judge cannot open LinkedIn pages. For each named field, capture a public "
                                     "page that states it (the company's own site, a press release or news) and cite it "
-                                    "first with tyche_review; an unverifiable intent signal 0 costs a 10-point penalty."
+                                    "first with mcp__tyche__tyche_review; an unverifiable intent signal 0 costs a 10-point penalty."
                       } if unreachable else {}
         if not issues:
             return {**result, "arena_publication": {"status": "evidence_warning", **judge_note}} if unreachable else result
@@ -1077,7 +1077,7 @@ class ArenaResearchTools(ResearchTools):
             "scope": "Output field checks only; Arena judges source truth and ICP fit separately.",
             "next": "Arena cannot publish these companies with the named fields missing, mismatched, duplicate or unstable. "
                     "For a relative_date gap, select a captured span without changing relative dates. "
-                    "Correct them from captured source evidence with tyche_review, or hold_account when support "
+                    "Correct them from captured source evidence with mcp__tyche__tyche_review, or hold_account when support "
                     "is unavailable. Other confirmed companies remain saved and publishable."}}
 
 

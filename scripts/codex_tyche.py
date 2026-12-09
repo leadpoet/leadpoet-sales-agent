@@ -91,8 +91,8 @@ def research_environment():
 
 
 def standing_instructions():
-    from research_tools import callable_tool_names, tool_name_rule
-    return tool_name_rule() + ' ' + callable_tool_names(worker_instructions() if CODE_MODE else ISOLATION_INSTRUCTIONS)
+    from research_tools import tool_name_rule
+    return tool_name_rule() + ' ' + (worker_instructions() if CODE_MODE else ISOLATION_INSTRUCTIONS)
 
 
 FINAL_REVIEW_TOOL_OUTPUT_TOKENS = 100_000
@@ -329,7 +329,7 @@ def recover_stopped_workers(run_file, *, receipts_directory='model-usage'):
 
 
 def _supervise_worker(command, request_file, env, profile, *, host=None):
-    from research_tools import ResearchTools, callable_tool_names
+    from research_tools import ResearchTools
     from run_attempt import recover_completed_attempts
     from validate_run import DELIVERY_STOPS
     host = host or LocalHost()
@@ -421,7 +421,7 @@ def _supervise_worker(command, request_file, env, profile, *, host=None):
                     from parallel_sourcing import run_research
                 research_command = list(command)
                 if attempt:
-                    research_command[-1] = callable_tool_names(continuation)
+                    research_command[-1] = continuation
                 run_research(research_command, request_file, env, profile, int(env['TYCHE_PARALLEL_WORKERS']), host=host)
                 attempt += 1
                 continue
@@ -439,7 +439,7 @@ def _supervise_worker(command, request_file, env, profile, *, host=None):
         worker_command = list(command)
         if attempt or terminal:
             worker_command[-1] = (('Current invocation feedback (check against current evidence):\n' + command[-1] + '\n\n') if not attempt else '') + continuation + ('Research has stopped. Request the final evidence packet with '
-                'tyche_finish before individual field inspections, then follow its review instructions. '
+                'mcp__tyche__tyche_finish before individual field inspections, then follow its review instructions. '
                 + (f'If an exec cell emits the full review packet, use the first-line directive `// @exec: {{"max_output_tokens": {FINAL_REVIEW_TOOL_OUTPUT_TOKENS}}}`. '
                    if env.get('TYCHE_CODE_MODE') != '0' else '') +
                 'Reuse a complete saved packet and batch independent saved reads whose inputs you know. '
@@ -447,8 +447,7 @@ def _supervise_worker(command, request_file, env, profile, *, host=None):
                    'judgments from the saved evidence, then return. ' if sources_exhausted else
                    'If corrections leave the target incomplete, save them and return; the supervisor will '
                    're-evaluate remaining time and budget before allowing more research.') if terminal else
-                'Use tyche_inspect first. Continue useful sourcing while budget and time remain, then review and deliver.')
-        worker_command[-1] = callable_tool_names(worker_command[-1])
+                'Use mcp__tyche__tyche_inspect first. Continue useful sourcing while budget and time remain, then review and deliver.')
         startup_until = time.time() + STARTUP_SECONDS
         def worker_deadline():
             return (research_deadline(request_file, env['TYCHE_RUN_STARTED_AT'])
@@ -689,7 +688,7 @@ SMOKE_PROMPT = (
     'List the available skill names from your supplied skill catalog. '
     'Read .agents/skills/lead-sourcing/SKILL.md and state the required deliverable filenames. '
     'Do not read global instruction or skill files, call providers, search the web, '
-    'delegate work, or modify files. Call tyche_inspect with no arguments twice '
+    'delegate work, or modify files. Call mcp__tyche__tyche_inspect with no arguments twice '
     'in sequence to verify the native tool connection can be reused; both calls '
     'are read-only and make no provider calls.'
 )
@@ -1020,8 +1019,7 @@ def main():
                 command.extend(['--sandbox', 'read-only', '-c', 'web_search="disabled"',
                                 '-c', 'sandbox_workspace_write.network_access=false',
                                 '--disable', 'unbounded_connection_retries'])
-            from research_tools import callable_tool_names
-            command.append(callable_tool_names(SMOKE_PROMPT if args.smoke else args.prompt))
+            command.append(SMOKE_PROMPT if args.smoke else args.prompt)
         else:
             command = [env['TYCHE_CODEX_BINARY'], *overrides]
             if args.prompt:

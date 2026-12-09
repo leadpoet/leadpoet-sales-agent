@@ -361,7 +361,7 @@ def seed_step(icp):
                "inputs": {"domain": domain, "numCompetitors": 10}} for index, domain in enumerate(seed_domains(icp))]
     if not checks:
         return ""
-    return ("0. First run each check below as its own tyche_lookup discovery pilot. It lists the direct competitors of "
+    return ("0. First run each check below as its own mcp__tyche__tyche_lookup discovery pilot. It lists the direct competitors of "
             "the company this profile was written from, with their domains. Put the ones that plausibly fit the size, "
             "headquarters and offering at the top of your list; skip very large multi-product groups and excluded "
             "companies. If a lookup is refused, times out or returns nothing, go on with step 1 and never retry it.\n"
@@ -405,13 +405,13 @@ def company_first_lane(icp, as_of):
     return ("Discovery lane: company-first. Worker-1 runs the Opening discovery checks, so skip that section; where the "
             "strategy says to discover event-first, you start from companies instead. Every other rule, requirement "
             "and evidence standard still applies.\n" + seed_step(icp) +
-            "1. Before claiming anything, run each check below as its own tyche_lookup discovery pilot:\n" + checks + "\n"
+            "1. Before claiming anything, run each check below as its own mcp__tyche__tyche_lookup discovery pilot:\n" + checks + "\n"
             "2. Make a list of at least ten companies. Each row gives headcount, headquarters and latest funding round: "
             "take the rows whose description plainly states the requested offering or sub-industry and whose facts fit the "
             "request, rows matching the offering line first. "
             "Add the established companies you know fit, long-standing leaders as well as young companies, and leave "
             "out excluded ones. These facts only rank candidates: each requirement is still proved on a cited page.\n"
-            "2b. Before claiming, screen the list for free in one discovery check: tyche_lookup with provider deepline, "
+            "2b. Before claiming, screen the list for free in one discovery check: mcp__tyche__tyche_lookup with provider deepline, "
             "tool free_simple_company_search and inputs {\"sql\": \"SELECT normalized_domain, employee_count, location "
             "FROM companies WHERE normalized_domain IN ('a.com','b.com') LIMIT 50\"} with the list's domains. "
             "employee_count is the upper bound of the company's size bucket (200 means 51-200, 500 means 201-500, 1000 "
@@ -438,7 +438,7 @@ def opening_plan(icp, as_of):
                           **({"tool": item["tool"]} if item.get("provider", "deepline") == "deepline" else {}),
                           "inputs": item["inputs"]}) for index, item in enumerate(searches)]
     return ("\n\nOpening discovery: once the run is ready and before any other discovery, run each check below as "
-            "its own tyche_lookup discovery pilot, in order (skip one the run already shows as done). You may "
+            "its own mcp__tyche__tyche_lookup discovery pilot, in order (skip one the run already shows as done). You may "
             "reword a query the way a press release would state intent signal 0's event. Take the companies those "
             "pages name and date, best match to intent signal 0 and the stage first, and verify each before "
             "searching more broadly. A stage search reaches back three years: a company it "
@@ -446,7 +446,7 @@ def opening_plan(icp, as_of):
             "changelog often shows it, so search with includeDomains set to its domain before dropping it.\n"
             + "\n".join(checks) + "\n"
             + "After these searches and before claiming, screen the named companies' domains for free in one discovery "
-              "check: tyche_lookup with provider deepline, tool free_simple_company_search and inputs {\"sql\": \"SELECT "
+              "check: mcp__tyche__tyche_lookup with provider deepline, tool free_simple_company_search and inputs {\"sql\": \"SELECT "
               "normalized_domain, employee_count, location FROM companies WHERE normalized_domain IN ('a.com','b.com') "
               "LIMIT 50\"}. employee_count is the upper bound of the size bucket (200 means 51-200, 500 means 201-500). "
               "Move a company whose bucket is outside the requested bands, or located in another country or a state the "

@@ -1426,9 +1426,9 @@ def _validate_client_output(accepted: list, errors: list[str]) -> None:
             if isinstance(subindustry, str) and subindustry in taxonomy["subindustry_parents"]:
                 choices = f"Valid parents for {subindustry!r}: {taxonomy['subindustry_parents'][subindustry]}."
             elif isinstance(industry, str) and industry in taxonomy["parent_industries"]:
-                choices = f"Get valid subindustries with tyche_inspect(field={('taxonomy.' + industry)!r})."
+                choices = f"Get valid subindustries with mcp__tyche__tyche_inspect(field={('taxonomy.' + industry)!r})."
             else:
-                choices = "Get canonical parent industries with tyche_inspect(field='taxonomy'), then inspect taxonomy.<industry>."
+                choices = "Get canonical parent industries with mcp__tyche__tyche_inspect(field='taxonomy'), then inspect taxonomy.<industry>."
             errors.append(f"{path}.company requires an exact canonical industry/sub_industry pair; "
                           f"received {industry!r} / {subindustry!r}. {choices} Select from evidence; no classification was changed.")
 
@@ -1634,7 +1634,7 @@ def source_evidence_errors(document, *, run_file=None):
                                          or signal_coverage_errors(request, row, f"accepted[{index}]"))
         if required_signal and (not isinstance(signal, dict) or not _nonempty_text(signal.get("signal"))):
             errors.append(f"accepted[{index}].signal_evidence.signal is required; it is derived from the passing "
-                          "required signal check, so save that check with tyche_review")
+                          "required signal check, so save that check with mcp__tyche__tyche_review")
         evidence = [("account_fit", row.get("account_fit"))]
         if required_signal:
             evidence.append(("signal_evidence", signal))

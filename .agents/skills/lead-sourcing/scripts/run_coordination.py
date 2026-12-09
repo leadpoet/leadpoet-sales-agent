@@ -443,7 +443,7 @@ def require_claim(run_file, worker, generation, target, aliases=(), *, focus=Fal
     canonical = state["aliases"].get(key)
     row = state["claims"].get(canonical, {})
     if row.get("worker") != worker:
-        raise ValueError("Claim this company with tyche_claim before research; it is unclaimed or owned by another worker")
+        raise ValueError("Claim this company with mcp__tyche__tyche_claim before research; it is unclaimed or owned by another worker")
     if aliases:
         result = claim(run_file, worker, generation, target, aliases, allow_owned_complete=True)
         if not result["claimed"]:
