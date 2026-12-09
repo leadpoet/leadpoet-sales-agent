@@ -22,6 +22,33 @@ def quote_form(text):
     return " ".join(INVISIBLE.sub("", str(text)).translate(TYPOGRAPHY).split())
 
 
+def captured_passage(page, quote):
+    """The exact captured text that a quote matches under quote_form, or None.
+
+    The model may type a non-breaking space or a curly quote as its plain form; the saved evidence is then the
+    captured bytes themselves, so a later exact-substring check of the saved record still holds."""
+    target = quote_form(quote)
+    if not target or not isinstance(page, str):
+        return None
+    chars, origin, gap = [], [], None
+    for index, char in enumerate(page):
+        if INVISIBLE.match(char):
+            continue
+        if char.isspace():
+            gap = index if chars and gap is None else gap
+            continue
+        if gap is not None:
+            chars.append(" ")
+            origin.append(gap)
+            gap = None
+        chars.append(char.translate(TYPOGRAPHY))
+        origin.append(index)
+    start = "".join(chars).find(target)
+    if start < 0:
+        return None
+    return page[origin[start]:origin[start + len(target) - 1] + 1]
+
+
 def record_text(row):
     return json.dumps({k: v for k, v in row.items() if k not in EMBEDDED}, sort_keys=True, ensure_ascii=False)
 

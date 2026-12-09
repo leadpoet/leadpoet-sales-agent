@@ -29,7 +29,7 @@ import confirmed_leads
 import page_headcount
 import run_attempt
 from research_tools import ResearchTools, SOURCE_TEXT_PAGE_SIZE, callable_name, tolerant_arguments
-from source_receipts import quote_form
+from source_receipts import captured_passage, quote_form
 import tyche_tools
 from validate_run import (BONUS_PASS_APPROACH, _company_key, company_domain, signal_request_errors,
                           signal_window_start)
@@ -1088,6 +1088,28 @@ class PublicCompanyResearchTools(ArenaResearchTools):
         self.approved_urls = (None if public_company_requests is None else
                               {item["payload"]["url"] for item in public_company_sources(public_company_requests)})
 
+    def _harvest(self, value, target):
+        # The profile has no LinkedIn getter, so a company.ref can never be a company record here; say what replaces it
+        # instead of sending the model to a tool it cannot call.
+        if isinstance(value, dict) and "ref" in value:
+            _, source, _ = self._resolve(value["ref"])
+            if source.get("tool") != "harvestapi_get_company":
+                raise ValueError("This public company run has no LinkedIn company record: omit company.ref. Save "
+                                 "canonical_name, domain, website and HQ from the approved captured pages, and the "
+                                 "employee band with company.employee_count_evidence {ref, text} quoting an approved "
+                                 "page's headcount sentence. No company was saved.")
+        return super()._harvest(value, target)
+
+    def _held_after_refusals(self, companies, exc):
+        result = super()._held_after_refusals(companies, exc)
+        if result and self.approved_urls is not None:
+            held = result["held_after_refusals"]
+            held["instruction"] = (f"{companies[0]['target']} is held after {held['refusals']} refused reviews in a row. "
+                                   "This run has no other company to research: its approved pages are already captured. "
+                                   "Send one accept that corrects only the gap named in last_refusal, or call "
+                                   f"{callable_name('tyche_finish')} to end the run. Do not look up other companies.")
+        return result
+
     def _page_headcount(self, value, target, company):
         """company.employee_count_evidence {ref, text}: the employee band from one quoted headcount sentence.
 
@@ -1106,15 +1128,19 @@ class PublicCompanyResearchTools(ArenaResearchTools):
                 or not isinstance(page, str) or self.approved_urls is not None and url not in self.approved_urls):
             raise ValueError(f"{value['ref']} is not a captured approved page; select the ref of an approved page "
                              "that states the headcount. No company was saved.")
-        if value["text"] not in page:
+        # Matched under the quote normalization every evidence check uses (typography, invisible marks and
+        # whitespace, such as the 10-K's non-breaking space in "December 31"); the words and figures must match, and
+        # the captured sentence itself is what is saved and parsed.
+        passage = captured_passage(page, value["text"])
+        if passage is None:
             raise ValueError(f"The headcount quote is not in the saved capture of {url}: copy the sentence exactly as "
                              "captured (mcp__tyche__tyche_inspect with ref and term finds it). No company was saved.")
         try:
-            parsed = page_headcount.parse(value["text"])
+            parsed = page_headcount.parse(passage)
         except page_headcount.HeadcountError as exc:
             raise ValueError(f"No employee band from this quote: {exc}. Without a band the company cannot be "
                              "published; keep it held or quote another approved sentence. No company was saved.") from exc
-        evidence = self._evidence({"ref": value["ref"], "text": value["text"]})
+        evidence = self._evidence({"ref": value["ref"], "text": passage})
         evidence.update(employee_count=parsed["employee_count"], count_qualifier=parsed["qualifier"],
                         employee_range=parsed["employee_range"])
         return {"employee_range": parsed["employee_range"], "employee_count_evidence": evidence}

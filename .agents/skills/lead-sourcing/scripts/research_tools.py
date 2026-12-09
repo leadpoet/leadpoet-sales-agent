@@ -24,7 +24,7 @@ import run_attempt as runner
 import scrapingdog
 import run_coordination as coordination
 from source_receipts import FUNDING_TOOL, content_kind, funding_record, quote_form, source_date
-from validate_run import (EVIDENCE_FIELDS, EVIDENCE_TEXT_LIMIT, criteria, required_attribute_errors, company_website, industry_taxonomy,
+from validate_run import (EVIDENCE_FIELDS, EVIDENCE_TEXT_LIMIT, account_fit_error, criteria, required_attribute_errors, company_website, industry_taxonomy,
                           qualification_evidence_error, source_evidence_error, signal_age_errors, research_closes, schema_error,
                           refuse_earlier_results, company_domain, single_passage_attribute, company_size_label,
                           COMPANY_FIELDS, SOURCE_FIELDS)
@@ -1442,7 +1442,71 @@ class ResearchTools:
                 raise ValueError(f"Source date_basis cannot replace captured metadata ({date!r}, basis {basis!r}). Omit date and date_basis; supply a separately supported event_date.")
         return date, basis
 
+    def _receipt_reference(self, value):
+        """Rewrite evidence that names its saved receipt by source.route_id into the {ref} form.
+
+        The receipt owns provider, operation, tool, URL and source date, so the model does not have to copy them.
+        Copied values that agree with the receipt are dropped; one that disagrees is refused, never replaced."""
+        source = value.get("source")
+        if "ref" in value or not isinstance(source, dict) or not isinstance(source.get("route_id"), str):
+            return value
+        rid = source["route_id"]
+        if set(source) - {"provider", "operation", "tool", "route_id", "result_index"}:
+            raise ValueError(f"Evidence source {rid!r} accepts only provider, operation, tool, route_id and "
+                             "result_index; select the saved result with {ref} and omit source.")
+        try:
+            saved = self._receipt(rid)["result"]
+        except ReferenceError as exc:
+            raise ReferenceError(rid, "Evidence source names no saved receipt of this run") from exc
+        if saved.get("receipt_status") == "complete":
+            rows = self._receipt_projection(saved).get("results", [])
+        else:
+            rows = saved.get("results", [])
+        index = source.get("result_index")
+        url = value.get("evidence_url", value.get("url"))
+
+        def url_key(raw):  # the comparison web_passage applies to a captured page's URL
+            parsed = urlsplit(raw or "")
+            return urlunsplit((parsed.scheme.casefold(), parsed.netloc.casefold(), parsed.path.rstrip("/"),
+                               parsed.query, ""))
+
+        def row_url(row):
+            return row.get("evidence_url") or row.get("url") or row.get("company_linkedin_url")
+        if index is None:
+            candidates = [i for i, row in enumerate(rows) if isinstance(row, dict)]
+            if url is not None:
+                matched = [i for i in candidates if url_key(row_url(rows[i])) == url_key(url)]
+                if not matched:
+                    raise ValueError(f"Evidence URL {url!r} was not captured in saved receipt {rid} (it holds "
+                                     f"{[row_url(rows[i]) for i in candidates][:3]}). Select the result captured at "
+                                     "that URL with {ref}; no replacement was chosen.")
+                candidates = matched
+            if len(candidates) != 1:
+                raise ReferenceError(f"{rid}:?", "Evidence source.route_id selects a receipt with "
+                                     f"{len(rows)} results; select the one that supports the claim with {{ref}}")
+            index = candidates[0]
+        if type(index) is not int or not 0 <= index < len(rows):
+            raise ReferenceError(f"{rid}:{index}", "Evidence source.result_index is not a saved result")
+        conflicts = [key for key in ("provider", "operation", "tool") if key in source and source[key] != saved.get(key)]
+        if conflicts:
+            raise ValueError(f"Evidence source {rid!r} names {', '.join(f'{k}={source[k]!r}' for k in conflicts)}, "
+                             f"but that saved receipt records {', '.join(f'{k}={saved.get(k)!r}' for k in conflicts)}. "
+                             f"Select the result with {{ref: '{rid}:{index}'}} and omit source; no replacement was chosen.")
+        saved_url = row_url(rows[index])
+        for key in ("url", "evidence_url"):
+            if key in value and url_key(value[key]) != url_key(saved_url):
+                raise ValueError(f"Evidence {key} {value[key]!r} is not the URL of saved result {rid}:{index} "
+                                 f"({saved_url!r}). Select the result that was captured at that URL with {{ref}}; "
+                                 "no replacement was chosen.")
+        value = {key: item for key, item in value.items() if key not in ("source", "url", "evidence_url")}
+        value["ref"] = f"{rid}:{index}"
+        self._review_notes.append(f"{rid}:{index}: provider, operation, tool, URL and source date were read from "
+                                  "its saved receipt; select evidence with {ref} and omit them.")
+        return value
+
     def _evidence(self, value, signal=False):
+        if isinstance(value, dict):
+            value = self._receipt_reference(value)
         if not isinstance(value, dict) or "ref" not in value:
             if isinstance(value, dict):
                 for key in ("text", "evidence_text"):
@@ -1451,6 +1515,20 @@ class ResearchTools:
         value = copy.deepcopy(value)
         reference = value.pop("ref")
         row, source, saved = self._resolve(reference)
+        try:
+            captured = self._evidence_date(row, {})
+        except ValueError:
+            captured = None  # an undated published source: _evidence_date refuses it below
+        copied = [key for key, owned in (("date", 0), ("evidence_date", 0), ("date_basis", 1), ("evidence_date_basis", 1))
+                  if captured and key in value and value[key] != captured[owned]]
+        if copied:
+            # The receipt owns the source date. A different copied date is dropped, not saved: the saved evidence keeps
+            # the captured date, and an activity date stated in the passage is checked separately as event_date.
+            for key in copied:
+                value.pop(key)
+            self._review_notes.append(f"{reference}: dropped {', '.join(copied)}; the source date is read from its "
+                                      f"receipt ({captured[0]}, {captured[1]}). A date stated in the passage belongs "
+                                      "in event_date.")
         try:
             date, basis = self._evidence_date(row, value)
         except ValueError as exc:
@@ -1913,9 +1991,14 @@ class ResearchTools:
             selections += [e for c in item.get("qualification_checks", []) + item.get("supporting_findings", [])
                            for e in c.get("evidence", [])]
             for value in selections:
-                if "ref" not in value:
+                if not isinstance(value, dict):
                     continue
-                rid = refs(value["ref"]).split(":")[0]
+                if "ref" in value:
+                    rid = refs(value["ref"]).split(":")[0]
+                elif isinstance(value.get("source"), dict) and isinstance(value["source"].get("route_id"), str):
+                    rid = value["source"]["route_id"]  # saved as {ref} by _receipt_reference
+                else:
+                    continue
                 if rid in routes or rid in closed:
                     continue
                 saved = self._receipt(rid)["result"]
@@ -1975,12 +2058,16 @@ class ResearchTools:
             if not (self.refusal_limit and len(updates) == 1 and updates[0]["state"] == "accepted"
                     and not self._saved_as(updates[0]["scope"], ("accepted", "rejected"))):
                 raise
+            held = self._held_fit(dict(updates[0], state="unresolved"))
             try:
-                self._save_corrected([self._held_fit(dict(updates[0], state="unresolved"))], routes)
+                self._save_corrected([held], routes)
             except ValueError:
                 raise exc from None
+            unsaved = (" Its account_fit failed that check and was not saved: send account_fit again as {ref, text, "
+                       "fit_claim} selecting the captured passage." if "account_fit" in updates[0] and "account_fit" not in held
+                       else "")
             raise ValueError(f"{exc}. The accept was refused: its checks and fields were saved with {updates[0]['scope']} "
-                             "held (hold_account). Send decision accept again with only the corrections.") from exc
+                             f"held (hold_account).{unsaved} Send decision accept again with only the corrections.") from exc
 
     def _held_after_refusals(self, companies, exc):
         limit = self.refusal_limit
@@ -2027,6 +2114,14 @@ class ResearchTools:
                 check["status"] = "unknown"
                 self._review_notes.append(f"{change['scope']}: held with {check['criterion_id']} unknown: its "
                                           "evidence did not pass the accept check.")
+        if "account_fit" in change:
+            # A refused passage is never saved: a later accept would fail on it even when it omits account_fit.
+            try:
+                refused = account_fit_error(change["account_fit"], "account_fit", document, company, self.path)
+            except Exception as exc:
+                refused = f"account_fit could not be checked ({type(exc).__name__})"
+            if refused:
+                del change["account_fit"]
         return change
 
     def _save_corrected(self, updates, routes):

@@ -429,16 +429,18 @@ def event_date_bounds(value):
 def company_website(company):
     if not isinstance(company, dict):
         raise ValueError("company must be an object")
-    def parse(value):
+    def parse(value, message="company.website requires a direct HTTP/HTTPS company URL"):
         value = value.strip() if isinstance(value, str) else value
         if not isinstance(value, str) or not value or re.search(r"[\s\\]", value):
-            raise ValueError("company.website requires a direct HTTP/HTTPS company URL")
+            raise ValueError(message)
         parsed = urlsplit(value if ":" in value else "https://" + value)
         if (parsed.scheme not in {"http", "https"} or not parsed.hostname or "." not in parsed.hostname
                 or parsed.username or parsed.password or parsed.port not in {None, 80, 443}):
-            raise ValueError("company.website requires a direct HTTP/HTTPS company URL")
+            raise ValueError(message)
         return parsed
-    expected = host_key(parse(company.get("domain", "")).hostname)
+    expected = host_key(parse(company.get("domain", ""), "company.domain requires the company's own domain, such as "
+                              f"example.com (received {str(company.get('domain'))[:80]!r}); a result ref belongs in "
+                              "evidence, not in domain").hostname)
     parsed = parse(company.get("website") or "https://" + expected)
     host = host_key(parsed.hostname)
     if (host == "linkedin.com" or host.endswith(".linkedin.com")) and parsed.path in LINKEDIN_REDIRECTS:
@@ -1658,17 +1660,27 @@ def source_evidence_errors(document, *, run_file=None):
         errors.extend(supporting_finding_errors(row.get("supporting_findings", []),
             f"accepted[{index}].supporting_findings", document=document, run_file=run_file))
         for path, item in evidence:
-            if error := source_evidence_error(item, f"accepted[{index}].{path}"):
+            if path == "account_fit":
+                if error := account_fit_error(item, f"accepted[{index}].account_fit", document, company, run_file):
+                    errors.append(error)
+            elif error := source_evidence_error(item, f"accepted[{index}].{path}"):
                 errors.append(error)
-            elif path == "account_fit" and run_file is not None:
-                try:
-                    web_passage(run_file, document, item, require_excerpt=True)
-                except (OSError, ValueError, TypeError, KeyError) as exc:
-                    errors.append(f"accepted[{index}].account_fit ({item.get('source', {}).get('route_id')}): {exc}")
-                else:
-                    if error := company_record_error(run_file, document, company, item):
-                        errors.append(f"accepted[{index}].account_fit ({item.get('source', {}).get('route_id')}): {error}")
     return errors
+
+
+def account_fit_error(item, path, document, company, run_file):
+    """The accept check of one account_fit passage: its shape, then its captured source and company."""
+    if error := source_evidence_error(item, path):
+        return error
+    if run_file is None:
+        return None
+    try:
+        web_passage(run_file, document, item, require_excerpt=True)
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        return f"{path} ({item.get('source', {}).get('route_id')}): {exc}"
+    if error := company_record_error(run_file, document, company, item):
+        return f"{path} ({item.get('source', {}).get('route_id')}): {error}"
+    return None
 
 
 def company_identity_errors(accepted: list) -> list[str]:
