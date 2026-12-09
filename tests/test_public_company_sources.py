@@ -132,6 +132,36 @@ class PublicCompanySourceTests(TestCase):
             self.assertEqual(code, 0)
             self.assertEqual(described["results"][0]["toolId"], "firecrawl_scrape")
 
+    def test_page_rule_matches_the_gateway(self):
+        from tyche_arena.broker import public_company_sources, public_html_page_url
+        accepted = ["https://www.upstart.com/news/pr/usf-credit-union-selects-upstart-for-personal-lending",
+                    "https://www.example.com/", "https://ir.example.com/x/acme-inc.-announces-y",
+                    "https://www.example.com/news", "https://company.example/a/b.HTML", "https://company.example/p.aspx",
+                    "https://company.example/p.php", "https://company.example/p.shtml", "https://company.example/p.cfm"]
+        refused = ["https://company.example/report.pdf", "https://company.example/feed.xml",
+                   "https://company.example/logo.png", "https://company.example/news?id=1",
+                   "https://company.example/news#top", "https://company.example/.env", "https://company.example/a/.htaccess",
+                   "http://company.example/news", "https://user@company.example/news", "https:///news",
+                   "https://company.example/a b", "https://company.example/" + "a" * 2048, None]
+        for url in accepted:
+            with self.subTest(accepted=url):
+                self.assertTrue(public_html_page_url(url))
+                self.assertEqual(public_company_sources([source(url)]), [source(url)])
+        for url in refused:
+            with self.subTest(refused=url):
+                self.assertFalse(public_html_page_url(url))
+                with self.assertRaises(ValueError):
+                    public_company_sources([source(url)])
+        for url in ("https://company.example:8443/news", "https://localhost/news", "https://company.example/a\\b"):
+            with self.subTest(broker_policy=url):  # the broker's own HTTPS policy still applies (defense in depth)
+                with self.assertRaises(ValueError):
+                    public_company_sources([source(url)])
+        newsroom = source(accepted[0])
+        with self.assertRaises(ValueError):  # distinct URLs and the exact frozen payload still apply
+            public_company_sources([newsroom, newsroom])
+        with self.assertRaises(ValueError):
+            public_company_sources([{"tool": "firecrawl_scrape", "payload": {**newsroom["payload"], "proxy": "stealth"}}])
+
     def test_exact_requests_are_checked_before_provider_io(self):
         broker = Broker("/tmp/test-tyche.socket", time.monotonic()+60, public_company_requests=self.approved)
         self.assertEqual(set(broker.catalog), {"firecrawl_scrape"})

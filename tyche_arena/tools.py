@@ -26,8 +26,9 @@ from .output import (ICP_FILE, LATER_SIGNAL, _registrable_host, companies, compa
                      public_claim, publication_gaps)
 import budget_guard
 import confirmed_leads
+import page_headcount
 import run_attempt
-from research_tools import ResearchTools, SOURCE_TEXT_PAGE_SIZE, tolerant_arguments
+from research_tools import ResearchTools, SOURCE_TEXT_PAGE_SIZE, callable_name, tolerant_arguments
 from source_receipts import quote_form
 import tyche_tools
 from validate_run import (BONUS_PASS_APPROACH, _company_key, company_domain, signal_request_errors,
@@ -379,7 +380,7 @@ class ArenaResearchTools(ResearchTools):
             view["inputSchema"] = {**{key: value for key, value in schema.items() if key != "jsonSchema"},
                                    **({"required": required} if required else {}),
                                    "jsonSchema": "omitted: the fields above list the same inputs; "
-                                                 "inspect(tool=..., field='inputSchema.jsonSchema') reads it"}
+                                                 "mcp__tyche__tyche_inspect(tool=..., field='inputSchema.jsonSchema') reads it"}
         return view
 
     def review(self, companies=(), web=(), sources=(), review_ref=None, review_findings=None):
@@ -765,7 +766,7 @@ class ArenaResearchTools(ResearchTools):
     def _export(self):
         result = final_review_status(self.path)
         if not result["delivery_allowed"]:
-            return {**result, "next": "Correct saved findings through tyche_review, then request the current final review packet."}
+            return {**result, "next": "Correct saved findings through mcp__tyche__tyche_review, then request the current final review packet."}
         try:
             run_attempt.finalize_run(self.path)
         except (OSError, ValueError, KeyError, TypeError) as exc:
@@ -952,7 +953,7 @@ class ArenaResearchTools(ResearchTools):
         later-signal check to an accepted company, close lookups or approve a confirmation packet. Every other change
         is refused before anything is saved."""
         if name not in BONUS_PASS_TOOLS:
-            raise ValueError(BONUS_PASS_REFUSAL.format(reason=f"{name} is not available in the bonus pass."))
+            raise ValueError(BONUS_PASS_REFUSAL.format(reason=f"{callable_name(name)} is not available in the bonus pass."))
         arguments = tolerant_arguments(name, copy.deepcopy(arguments)) if isinstance(arguments, dict) else {}
         document = self._document()
         accepted = {_company_key(row): row for row in document.get("accepted") or []}
@@ -1065,7 +1066,7 @@ class ArenaResearchTools(ResearchTools):
         judge_note = {"judge_unreachable": unreachable,
                       "judge_next": "Leadpoet's judge cannot open LinkedIn pages. For each named field, capture a public "
                                     "page that states it (the company's own site, a press release or news) and cite it "
-                                    "first with tyche_review; an unverifiable intent signal 0 costs a 10-point penalty."
+                                    "first with mcp__tyche__tyche_review; an unverifiable intent signal 0 costs a 10-point penalty."
                       } if unreachable else {}
         if not issues:
             return {**result, "arena_publication": {"status": "evidence_warning", **judge_note}} if unreachable else result
@@ -1077,11 +1078,47 @@ class ArenaResearchTools(ResearchTools):
             "scope": "Output field checks only; Arena judges source truth and ICP fit separately.",
             "next": "Arena cannot publish these companies with the named fields missing, mismatched, duplicate or unstable. "
                     "For a relative_date gap, select a captured span without changing relative dates. "
-                    "Correct them from captured source evidence with tyche_review, or hold_account when support "
+                    "Correct them from captured source evidence with mcp__tyche__tyche_review, or hold_account when support "
                     "is unavailable. Other confirmed companies remain saved and publishable."}}
 
 
 class PublicCompanyResearchTools(ArenaResearchTools):
+    def __init__(self, run_file, *, public_company_requests=None, **options):
+        super().__init__(run_file, **options)
+        self.approved_urls = (None if public_company_requests is None else
+                              {item["payload"]["url"] for item in public_company_sources(public_company_requests)})
+
+    def _page_headcount(self, value, target, company):
+        """company.employee_count_evidence {ref, text}: the employee band from one quoted headcount sentence.
+
+        The profile has no LinkedIn source, so code reads the band from an exact quote of an approved captured page
+        (page_headcount.parse) and saves the page evidence with it. The model never supplies the band itself."""
+        if (not isinstance(value, dict) or set(value) != {"ref", "text"}
+                or not all(isinstance(value[key], str) and value[key].strip() for key in value)):
+            raise ValueError("company.employee_count_evidence takes {ref, text}: the ref of an approved captured page "
+                             "and its sentence stating the company's headcount, copied exactly. No company was saved.")
+        if company.get("employee_range_evidence"):
+            raise ValueError("company.employee_count_evidence cannot replace a LinkedIn record's band. No company was saved.")
+        row, source, _ = self._resolve(value["ref"])
+        page, url = row.get("evidence_text"), row.get("evidence_url")
+        if (source.get("provider") != "deepline" or source.get("operation") != "execute"
+                or source.get("tool") != "firecrawl_scrape" or row.get("content_kind") != "captured_page"
+                or not isinstance(page, str) or self.approved_urls is not None and url not in self.approved_urls):
+            raise ValueError(f"{value['ref']} is not a captured approved page; select the ref of an approved page "
+                             "that states the headcount. No company was saved.")
+        if value["text"] not in page:
+            raise ValueError(f"The headcount quote is not in the saved capture of {url}: copy the sentence exactly as "
+                             "captured (mcp__tyche__tyche_inspect with ref and term finds it). No company was saved.")
+        try:
+            parsed = page_headcount.parse(value["text"])
+        except page_headcount.HeadcountError as exc:
+            raise ValueError(f"No employee band from this quote: {exc}. Without a band the company cannot be "
+                             "published; keep it held or quote another approved sentence. No company was saved.") from exc
+        evidence = self._evidence({"ref": value["ref"], "text": value["text"]})
+        evidence.update(employee_count=parsed["employee_count"], count_qualifier=parsed["qualifier"],
+                        employee_range=parsed["employee_range"])
+        return {"employee_range": parsed["employee_range"], "employee_count_evidence": evidence}
+
     def _record_first(self, target, company_url, name):
         # The profile uses the model's approved page choices. Claiming never initiates a LinkedIn lookup.
         return None
@@ -1133,8 +1170,12 @@ def main():
     broker = PacedBroker(os.environ["LAB_ARENA_WORKER_SOCKET"], args.deadline,
                          response_deadline=args.response_deadline, run_file=args.run_file, public_company_requests=args.public_company_requests)
     try:
-        tools_type = PublicCompanyResearchTools if args.public_company_requests is not None else ArenaResearchTools
-        tyche_tools.serve(tools_type(args.run_file, execute=broker.execute))
+        if args.public_company_requests is not None:
+            tools = PublicCompanyResearchTools(args.run_file, execute=broker.execute,
+                                               public_company_requests=args.public_company_requests)
+        else:
+            tools = ArenaResearchTools(args.run_file, execute=broker.execute)
+        tyche_tools.serve(tools)
     finally:
         broker.stopped.set()
 

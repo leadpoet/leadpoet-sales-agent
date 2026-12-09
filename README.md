@@ -11,9 +11,22 @@ Run the offline control with `python -m unittest discover -s tests` from this di
 
 For a licensed public-company research run, the trusted host can pass
 `public_company_requests=[{"tool": "firecrawl_scrape", "payload": ...}, ...]` as a keyword to
-`run_task`. Each frozen payload contains an approved HTTPS company HTML URL, `formats=["markdown"]`,
-`onlyMainContent=true`, `proxy="basic"` and `parsers=[]`. The assigned model chooses which supplied
-pages to capture through `tyche_lookup` and assesses the evidence. Claims, reviews and final delivery
-use the normal Tyche tools. Unsupported qualifications can produce an empty company list.
+`run_task`. Each frozen payload contains an approved HTTPS company page URL (no file suffix, or a web-page suffix such as `.html`), `formats=["markdown"]`,
+`onlyMainContent=true`, `proxy="basic"` and `parsers=[]`. The assigned model captures each supplied
+page once through `tyche_lookup` and judges the evidence. Claims, reviews and final delivery
+use the normal Tyche tools. Unsupported qualifications can produce an empty company list. Once every
+supplied request has been attempted while research is still incomplete, the host closes research with a
+`sources_exhausted` research stop record (`arena-research-stop.json`). The record binds the run's whole frozen approved
+list (`public-company-requests.json`, saved by the host before any session) and is re-checked against it and the saved
+attempts when read; a run without that list cannot hold one.
+The closure makes the stop check allow delivery, so one final review can deliver the companies the evidence supports. If that
+review does not deliver, the run stops with `approved_sources_exhausted`. Arena publishes a company only with an
+employee band. With no LinkedIn source, the model gives `company.employee_count_evidence = {ref, text}`: an approved
+page's sentence stating the company's headcount, copied exactly. Code checks the quote against the saved capture,
+reads the number (`page_headcount.parse`), maps it to the LinkedIn band Arena writes and saves the page evidence with
+the company; statements without one band (no number, "thousands of", a range across bands, contractors) are refused.
+Large pages are saved whole in the receipt and shown to the model in bounded excerpts; `tyche_inspect` with `ref` and
+`term` searches the saved capture. It also stops with `tools_unreachable` after two consecutive sessions that could not use the Tyche tools, stops after five consecutive failed sessions without a successful Tyche call, and does not retry a session the gateway refused with HTTP 402; each of these allows one final review first (for `tools_unreachable`, only when saved companies await it).
+Codex exposes the tools only as `mcp__tyche__tyche_*`. The harness writes those names in its own prompts, hints, errors and tool descriptions; captured page and provider text is passed on byte-identical.
 
 For synthetic workflows the operator can pass a verified pre-turn checkpoint to `run_task`. The next model sees the original conversation and tools. The harness restores the simulated files, world and action history before the next call. An optional recorder receives the full tool result and the state before each decision, including the last state when inference fails. The operator controls storage and consent.

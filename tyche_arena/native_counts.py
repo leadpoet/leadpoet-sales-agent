@@ -129,6 +129,39 @@ def record(path, phase, name, mode, result, exception=None):
         pass
 
 
+def successful_calls(path):
+    """The number of TYCHE tool calls in this run that returned a result (refused calls excluded).
+
+    0 before the first call; None when the count is unknown (unreadable or truncated log), so a caller never
+    mistakes a full log for a session without tool calls."""
+    try:
+        fd = os.open(Path(path).parent / FILE_NAME, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return 0
+    except OSError:
+        return None
+    try:
+        details = os.fstat(fd)
+        if not stat.S_ISREG(details.st_mode) or details.st_nlink != 1 or details.st_mode & 0o077:
+            return None  # record() writes nothing to such a file
+        fcntl.flock(fd, fcntl.LOCK_SH)
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            data = stream.read(MAX_BYTES + 1)
+    except (OSError, ValueError):
+        return None
+    finally:
+        os.close(fd)
+    lines = data.splitlines(keepends=True)
+    if len(data) > MAX_BYTES or TRUNCATED in lines:
+        return None
+    count = 0
+    for line in lines:
+        parts = line.decode("ascii", errors="replace").rstrip("\n").split("|")
+        if len(parts) >= 4 and parts[1] in TOOL_NAMES - {"unknown_tool"} and parts[3] in STATUSES | {"returned"}:
+            count += 1
+    return count
+
+
 def summary(path):
     try:
         fd = os.open(Path(path).parent / FILE_NAME,

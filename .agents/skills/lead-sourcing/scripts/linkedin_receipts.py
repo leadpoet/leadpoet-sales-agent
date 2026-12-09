@@ -104,6 +104,8 @@ def linkedin_receipt_errors(document, run_file, *, fill_missing=False):
         company = row.get("company") if isinstance(row, dict) else None
         if not isinstance(company, dict) or not ("employee_range" in company or "employee_range_evidence" in company):
             continue
+        if "employee_count_evidence" in company and "employee_range_evidence" not in company:
+            continue  # a band read from an approved page's headcount sentence (page_headcount.evidence_errors)
         path = f"accepted[{index}].company"
         evidence = company.get("employee_range_evidence")
         evidence = evidence if isinstance(evidence, dict) else {}

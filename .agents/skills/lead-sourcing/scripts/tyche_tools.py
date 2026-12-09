@@ -16,7 +16,7 @@ import sys
 import threading
 from urllib.parse import unquote, urlparse
 
-from research_tools import ResearchTools, TOOLS
+from research_tools import ResearchTools, TOOLS, callable_tool_names
 from deepline import redact
 import budget_guard
 
@@ -115,7 +115,7 @@ class SandboxedTools:
         return {"status": "recovery_required" if can_reconnect else "operationally_blocked",
                 "delivery_allowed": False, "reason": redact(reason), "child_exit_code": child.poll(),
                 "reconnects": self.restarts, "request_outcome": "unknown; no request replayed",
-                "next": ("Call tyche_inspect() to reconnect to the same run, then recover saved pending receipts. Never repeat an uncertain paid lookup."
+                "next": ("Call mcp__tyche__tyche_inspect() to reconnect to the same run, then recover saved pending receipts. Never repeat an uncertain paid lookup."
                          if can_reconnect else "Preserve the run and ledger and report this runtime blocker. Repeating research or finalization cannot repair the connection.")}
 
     @staticmethod
@@ -188,6 +188,8 @@ def serve(session, incoming=sys.stdin, outgoing=sys.stdout, *, tools=TOOLS):
                 result = session.call(params.get("name"), params.get("arguments", {}), params.get("_meta", {}))
             else:
                 result = session.call(params.get("name"), params.get("arguments", {}))
+            # Results are passed on unchanged: they carry captured page and provider text, which stays byte-identical.
+            # Guidance the harness writes into them names the tools as callable at its source.
             response = {"content": [{"type": "text", "text": json.dumps(result, ensure_ascii=True, allow_nan=False)}], "isError": False}
             with lock:
                 for key in [key for key in refused if key[0] == params.get("name")]:
@@ -235,7 +237,9 @@ def serve(session, incoming=sys.stdin, outgoing=sys.stdout, *, tools=TOOLS):
             elif method == "ping":
                 result = {}
             elif method == "tools/list":
-                result = {"tools": [{"name": name, "description": description, "inputSchema": schema,
+                # Descriptions are harness text: they name the other tools as the model must call them.
+                result = {"tools": [{"name": name, "description": callable_tool_names(description),
+                                     "inputSchema": json.loads(callable_tool_names(json.dumps(schema))),
                                      "annotations": {"destructiveHint": False, "openWorldHint": True}}
                                     for name, (description, schema) in tools.items()]}
             elif method == "tools/call":

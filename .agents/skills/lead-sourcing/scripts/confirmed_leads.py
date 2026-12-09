@@ -159,7 +159,7 @@ def status(run_file, document, scopes=None):
     return {"path": str(output_path(run_file)), "confirmed_count": len(retained),
             "pending_review": [_company_key(row) for row in waiting],
             "sync_required": len(retained) != len(saved["leads"]),
-            "next": "Review the returned evidence with tyche_review before another lookup." if waiting else None}
+            "next": "Review the returned evidence with mcp__tyche__tyche_review before another lookup." if waiting else None}
 
 
 def write_snapshot(path, document):

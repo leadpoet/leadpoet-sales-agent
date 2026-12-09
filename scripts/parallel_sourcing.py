@@ -88,9 +88,9 @@ def run_research(command, request_file, env, profile, count=2, *, host=None):
                "All workers run the same discovery and company qualification loop. "
                "Interpret the ICP's distinct search approaches in the order given; start with approach " + str(position) +
                ", or a different query/source if fewer approaches exist. Vary approaches when needed, without changing criteria. ")
-            + ("The request is initialized; use tyche_inspect and its saved interpretation. " if run_file.exists() else
-               "Worker-1 initializes the request once with tyche_start; other workers use tyche_inspect and the saved interpretation. ") +
-            "Use tyche_claim with a real website domain BEFORE company-specific research; include its verified LinkedIn company_url when known. "
+            + ("The request is initialized; use mcp__tyche__tyche_inspect and its saved interpretation. " if run_file.exists() else
+               "Worker-1 initializes the request once with mcp__tyche__tyche_start; other workers use mcp__tyche__tyche_inspect and the saved interpretation. ") +
+            "Use mcp__tyche__tyche_claim with a real website domain BEFORE company-specific research; include its verified LinkedIn company_url when known. "
             "If claimed=false, skip that company. Use its returned target for subsequent calls. "
             "Work ONE company at a time through the existing workflow: find, claim, qualify, review and confirm the company. "
             "Finish that company before claiming another or doing broad discovery. "

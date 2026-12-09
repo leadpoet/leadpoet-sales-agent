@@ -91,7 +91,8 @@ def research_environment():
 
 
 def standing_instructions():
-    return worker_instructions() if CODE_MODE else ISOLATION_INSTRUCTIONS
+    from research_tools import tool_name_rule
+    return tool_name_rule() + ' ' + (worker_instructions() if CODE_MODE else ISOLATION_INSTRUCTIONS)
 
 
 FINAL_REVIEW_TOOL_OUTPUT_TOKENS = 100_000
@@ -269,6 +270,15 @@ def cost_stop(request_file, active_model_receipt=None):
     return reason
 
 
+def companies_pending(request_file):
+    """True when the saved run holds accepted or held companies that a final review could still deliver."""
+    try:
+        document = saved_run(request_file) or {}
+        return bool(document.get('accepted') or document.get('unresolved'))
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
 def supervise_worker(command, request_file, env, profile, *, host=None):
     import run_coordination as coordination
     host = host or LocalHost()
@@ -344,6 +354,8 @@ def _supervise_worker(command, request_file, env, profile, *, host=None):
     failed_exits = 0
     unchanged_exits = 0
     attempt = 0
+    sources_exhausted = None
+    exhausted_finalized = False
     continuation = ('Continue the SAME saved run at ' + str(run_file) + '. '
         'Read the local skill. Preserve the saved request, start time, ledger, '
         'pending calls and evidence. The saved request is authoritative. Judge current evidence, including newer receipts; '
@@ -386,6 +398,21 @@ def _supervise_worker(command, request_file, env, profile, *, host=None):
             status['partial_export'] = host.export_partial(run_file, env)
             write_worker_status(request_file, status)
             return 1
+        # A host with a fixed source list (the Arena public-company profile) reports when every source has been
+        # tried, and closes research with a source-exhaustion stop record so the stop check allows delivery. More
+        # research sessions cannot add evidence then: review once, and stop if delivery is still refused.
+        exhausted = getattr(host, 'sourcing_exhausted', None)
+        sources_exhausted = (exhausted(run_file) if callable(exhausted) and document is not None and (
+            stop == 'continue' or progress.get('stop_reason') == 'sources_exhausted') else None)
+        if sources_exhausted:
+            if exhausted_finalized:
+                status = {'status': 'blocked', 'delivery_allowed': False, 'reason': sources_exhausted,
+                          'run_file': str(run_file), 'partial_export': host.export_partial(run_file, env),
+                          'resume': 'Every approved source was attempted and final review did not allow delivery; '
+                                    'more research sessions cannot add evidence.'}
+                write_worker_status(request_file, status)
+                return 1
+            terminal = True
         closes = research_close(request_file)
         if attempt and not terminal and closes is not None and closes - time.time() < MIN_RESEARCH_SECONDS:
             waits = [moment - time.time() for moment in (closes, limit) if moment is not None and moment > time.time()]
@@ -422,13 +449,15 @@ def _supervise_worker(command, request_file, env, profile, *, host=None):
         worker_command = list(command)
         if attempt or terminal:
             worker_command[-1] = (('Current invocation feedback (check against current evidence):\n' + command[-1] + '\n\n') if not attempt else '') + continuation + ('Research has stopped. Request the final evidence packet with '
-                'tyche_finish before individual field inspections, then follow its review instructions. '
+                'mcp__tyche__tyche_finish before individual field inspections, then follow its review instructions. '
                 + (f'If an exec cell emits the full review packet, use the first-line directive `// @exec: {{"max_output_tokens": {FINAL_REVIEW_TOOL_OUTPUT_TOKENS}}}`. '
                    if env.get('TYCHE_CODE_MODE') != '0' else '') +
                 'Reuse a complete saved packet and batch independent saved reads whose inputs you know. '
-                'If corrections leave the target incomplete, save them and return; the supervisor will '
-                're-evaluate remaining time and budget before allowing more research.' if terminal else
-                'Use tyche_inspect first. Continue useful sourcing while budget and time remain, then review and deliver.')
+                + ('Every approved source has been attempted, so research is closed: judge the saved evidence and '
+                   'complete the final review for what it supports. ' if sources_exhausted else
+                   'If corrections leave the target incomplete, save them and return; the supervisor will '
+                   're-evaluate remaining time and budget before allowing more research.') if terminal else
+                'Use mcp__tyche__tyche_inspect first. Continue useful sourcing while budget and time remain, then review and deliver.')
         startup_until = time.time() + STARTUP_SECONDS
         def worker_deadline():
             return (research_deadline(request_file, env['TYCHE_RUN_STARTED_AT'])
@@ -438,9 +467,20 @@ def _supervise_worker(command, request_file, env, profile, *, host=None):
             worker_command, request_file, worker_env, profile,
             deadline=(lambda: finishing_until) if terminal else worker_deadline,
             terminal=terminal, attempt=attempt)
+        # Only a final review that ran to a normal exit settles an exhausted source list; a crashed one is retried
+        # under the usual failed-exit limit.
+        exhausted_finalized = exhausted_finalized or bool(terminal and sources_exhausted and execution.get('exit_code') == 0)
         if status['delivery_allowed']:
             return 0 if execution['status'] == 'complete' else 2
         failure = execution.get('failure_kind')
+        if failure in {'model_budget_refused', 'model_calls_refused', 'tools_unreachable'}:
+            # The gateway refused model calls, kept failing them, or the tools could not be used: no more research.
+            # Final review gets one chance, for tools_unreachable only when saved companies await it.
+            if terminal or failure == 'tools_unreachable' and not companies_pending(request_file):
+                status.update(status='blocked', reason=failure)
+                write_worker_status(request_file, status)
+                return 1
+            research_window_closed = True
         if failure == 'deadline_reached':
             if terminal:
                 status.update(status='blocked', reason='finalization_timeout')
@@ -661,7 +701,7 @@ SMOKE_PROMPT = (
     'List the available skill names from your supplied skill catalog. '
     'Read .agents/skills/lead-sourcing/SKILL.md and state the required deliverable filenames. '
     'Do not read global instruction or skill files, call providers, search the web, '
-    'delegate work, or modify files. Call tyche_inspect with no arguments twice '
+    'delegate work, or modify files. Call mcp__tyche__tyche_inspect with no arguments twice '
     'in sequence to verify the native tool connection can be reused; both calls '
     'are read-only and make no provider calls.'
 )

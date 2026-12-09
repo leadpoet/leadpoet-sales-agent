@@ -100,13 +100,13 @@ def web_passage(run_file, document, evidence, *, require_excerpt=False):
             or any(source.get(k) != saved.get(k) for k in ("provider", "operation", "tool"))):
         raise ValueError("qualification evidence requires a matching completed successful source receipt")
     if saved.get("provider") == "public_web":
-        raise ValueError("required web evidence needs a tool-captured page, not an agent-recorded passage. Use tyche_lookup with ScrapingDog scrape or a Deepline page reader, then reuse its ref. Keep this observation for discovery; do not rewrite it.")
+        raise ValueError("required web evidence needs a tool-captured page, not an agent-recorded passage. Use mcp__tyche__tyche_lookup with ScrapingDog scrape or a Deepline page reader, then reuse its ref. Keep this observation for discovery; do not rewrite it.")
     structured = bool(rows) and all(r.get("content_kind") == "structured_record" for r in rows)
     if structured and not require_excerpt:
         return
     pages = rows if structured else [r for r in rows if content_kind(r, saved) == "captured_page"]
     if not pages:
-        raise ValueError("selected source has no captured source body; search excerpts and unverified records cannot qualify. Capture the page with tyche_lookup or keep the requirement unknown")
+        raise ValueError("selected source has no captured source body; search excerpts and unverified records cannot qualify. Capture the page with mcp__tyche__tyche_lookup or keep the requirement unknown")
     def url_key(value):
         parsed = urlsplit(value or "")
         return urlunsplit((parsed.scheme.casefold(), parsed.netloc.casefold(), parsed.path.rstrip("/"), parsed.query, ""))

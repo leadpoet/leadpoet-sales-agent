@@ -6,6 +6,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import stat
 import tempfile
 import time
@@ -21,6 +22,44 @@ MAX_SNAPSHOT_AGE_SECONDS = 20
 COST_FIELDS = {"settled_microusd", "success_unresolved_microusd",
                "per_qualified_pair_cap_microusd", "admission_cap_microusd"}
 CAUSES = {"budget_paced", "quota_exceeded_openrouter_reserve"}
+# Public-company profile: every approved page has a saved lookup attempt, and the profile allows no other source.
+SOURCES_EXHAUSTED = "sources_exhausted"
+SOURCES_POLICY = "approved_public_sources_attempted_v1"
+SOURCE_FIELDS = {"schema", "policy", "cause", "binding", "closed_at", "published_count", "approved_urls",
+                 "provider_call_ids"}
+_ROUTE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}")
+# The host's frozen approved request list, saved beside the run before any session (tyche_arena.host.run). Only a run
+# with this list is a public-company run, and a source closure binds the whole list.
+APPROVED_FILE = "public-company-requests.json"
+
+
+def save_approved(run_dir, requests):
+    path = Path(run_dir) / APPROVED_FILE
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(requests, sort_keys=True, allow_nan=False), encoding="utf-8")
+    os.replace(temporary, path)
+
+
+def approved_urls(run_file):
+    """The sorted URLs of this run's frozen approved list, or None for a run without one (not public-company)."""
+    path = Path(run_file).parent / APPROVED_FILE
+    if not os.path.lexists(path):
+        return None
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("The approved public-company list must be a regular file")
+    requests = json.loads(path.read_text(encoding="utf-8"))
+    urls = [item["payload"]["url"] for item in requests] if isinstance(requests, list) else None
+    if not urls or any(not isinstance(url, str) or not url for url in urls) or len(set(urls)) != len(urls):
+        raise ValueError("The approved public-company list is invalid")
+    return sorted(urls)
+
+
+def _sources_binding(document, ledger):
+    urls = approved_urls(ledger["run_file"])
+    if urls is None:
+        raise ValueError("A source closure needs the run's approved public-company list; this run has none")
+    return {**_binding(document, ledger),
+            "approved_sha256": hashlib.sha256(json.dumps(urls, separators=(",", ":")).encode()).hexdigest()}, urls
 
 
 OPTIONS_FILE = "request-options.json"
@@ -65,7 +104,59 @@ def _binding(document, ledger):
             "icp_sha256": hashlib.sha256((path.parent / "arena-icp.json").read_bytes()).hexdigest()}
 
 
+def attempted_urls(run_file, document):
+    """The page URLs of this run's saved firecrawl_scrape attempts.
+
+    An unsent local refusal (config_error before any paid call) does not count: the lookup tool lets the model send
+    that request again. A route whose receipt is unreadable does not count either."""
+    attempted = set()
+    routes = document.get("routes") if isinstance(document, dict) else None
+    for route in routes if isinstance(routes, list) else []:
+        if (not isinstance(route, dict) or route.get("provider") != "deepline" or route.get("tool") != "firecrawl_scrape"
+                or route.get("provider_status") == "config_error" and not route.get("paid_calls")
+                or not isinstance(route.get("route_id"), str) or not _ROUTE_ID.fullmatch(route["route_id"])):
+            continue
+        try:
+            saved = json.loads((Path(run_file).parent / "receipts" / (route["route_id"] + ".json")).read_text(encoding="utf-8"))
+            url = saved["attempt"]["request"]["payload"]["url"]
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if isinstance(url, str):
+            attempted.add(url)
+    return attempted
+
+
+def _check_sources(proof, document, ledger, now):
+    if set(proof) != SOURCE_FIELDS or proof["schema"] != SCHEMA or proof["policy"] != SOURCES_POLICY:
+        raise ValueError("Arena source closure shape, schema or policy is invalid")
+    binding, approved = _sources_binding(document, ledger)
+    if proof["binding"] != binding:
+        raise ValueError("Arena closure belongs to another run, input or approved list")
+    closed = proof["closed_at"]
+    started = datetime.fromisoformat(proof["binding"]["started_at"].replace("Z", "+00:00"))
+    if (type(closed) not in (int, float) or not math.isfinite(closed) or started.utcoffset() is None
+            or not started.timestamp() <= closed <= now):
+        raise ValueError("Arena closure chronology is invalid")
+    count, urls = proof["published_count"], proof["approved_urls"]
+    if type(count) is not int or not 0 <= count <= 5:
+        raise ValueError("Arena closure count is invalid")
+    if (not isinstance(urls, list) or not urls or any(not isinstance(url, str) or not url for url in urls)
+            or urls != sorted(set(urls))):
+        raise ValueError("Arena source closure needs the approved page list")
+    if urls != approved:
+        raise ValueError("Arena source closure must name every page of the run's approved list")
+    if not set(urls) <= attempted_urls(ledger["run_file"], document):
+        raise ValueError("Arena source closure names an approved page without a saved attempt")
+    ids = proof["provider_call_ids"]
+    if (not isinstance(ids, list) or any(not isinstance(value, str) for value in ids)
+            or ids != sorted(ledger["calls"])):
+        raise ValueError("Arena closure provider reservations changed; review dispatch accounting")
+    return proof
+
+
 def _check(proof, document, ledger, now):
+    if isinstance(proof, dict) and proof.get("cause") == SOURCES_EXHAUSTED:
+        return _check_sources(proof, document, ledger, now)
     fields = {"schema", "policy", "cause", "binding", "observed_at", "denied_at", "closed_at",
               "published_count", "cost", "remaining_model_calls", "provider_call_ids"}
     if not isinstance(proof, dict) or set(proof) != fields:
@@ -135,7 +226,9 @@ def write(run_file, event):
     run_file = Path(run_file)
     document = budget_guard.read_object(run_file)
     ledger = budget_guard.load_ledger(run_file)
-    proof = {"schema": SCHEMA, "policy": POLICY, "binding": _binding(document, ledger),
+    sources = event.get("cause") == SOURCES_EXHAUSTED
+    proof = {"schema": SCHEMA, "policy": SOURCES_POLICY if sources else POLICY,
+             "binding": _sources_binding(document, ledger)[0] if sources else _binding(document, ledger),
              **event, "closed_at": time.time(), "provider_call_ids": sorted(ledger["calls"])}
     _check(proof, document, ledger, proof["closed_at"])
     temporary = None

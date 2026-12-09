@@ -18,6 +18,7 @@ from urllib.parse import parse_qs, urlsplit, urlunsplit
 from budget_guard import UNKNOWN_CHARGE_BASIS
 import arena_research_stop
 import company_links
+import page_headcount
 from linkedin_receipts import (_entity, _linkedin_url, company_record, employee_range_bounds, identity_page,
                                linkedin_receipt_errors)
 from deepline import LINKEDIN_REDIRECTS, STRUCTURED_RECORD_TOOLS
@@ -39,11 +40,12 @@ CONTACT_FIELDS = {"requested_roles", "contact_role_groups", "contact_fields", "c
                   "min_contacts_per_company", "target_contacts_per_company"}
 COMPANY_FIELDS = {"canonical_name", "domain", "website", "linkedin_url", "linkedin_url_evidence", "industry",
                   "sub_industry", "classification_note", "description", "hq_state", "hq_country", "employee_range",
-                  "employee_range_evidence", "owner_group", "aliases", "discovery_source"}
+                  "employee_range_evidence", "employee_count_evidence", "owner_group", "aliases", "discovery_source"}
 LINKEDIN_EVIDENCE_FIELDS = {"evidence_url", "evidence_date", "evidence_date_basis", "evidence_text", "source"}
 ACCOUNT_FIT_FIELDS = LINKEDIN_EVIDENCE_FIELDS | {"fit_claim", "event_date"}
 DISCOVERY_SOURCE_FIELDS = {"source", "url"}
-TEXT_COMPANY_FIELDS = (COMPANY_FIELDS - {"aliases", "employee_range_evidence", "linkedin_url_evidence", "discovery_source"}
+TEXT_COMPANY_FIELDS = (COMPANY_FIELDS - {"aliases", "employee_range_evidence", "employee_count_evidence",
+                                          "linkedin_url_evidence", "discovery_source"}
                        | {"company"})
 SIGNAL_EVIDENCE_FIELDS = LINKEDIN_EVIDENCE_FIELDS | {"criterion_id", "criterion", "signal", "event_date"}
 CHECK_FIELDS = {"criterion_id", "criterion", "importance", "signal", "status", "claim", "evidence", "support",
@@ -607,6 +609,7 @@ def qualification_errors(document: dict, *, run_file=None) -> list[str]:
             errors.extend(saved_field_errors(row, path, COMPANY_FIELDS | ({"company"} if state != "accepted" else set())))
             if error := discovery_source_error(row.get("company", row.get("candidate")), document, path, run_file):
                 errors.append(error)
+            errors.extend(page_headcount.evidence_errors(company, path + ".company", run_file=run_file))
             employee_range = company.get("employee_range") if isinstance(company, dict) else None
             bounds = employee_range_bounds(employee_range)
             if employee_range is not None and bounds is None:
@@ -1426,9 +1429,9 @@ def _validate_client_output(accepted: list, errors: list[str]) -> None:
             if isinstance(subindustry, str) and subindustry in taxonomy["subindustry_parents"]:
                 choices = f"Valid parents for {subindustry!r}: {taxonomy['subindustry_parents'][subindustry]}."
             elif isinstance(industry, str) and industry in taxonomy["parent_industries"]:
-                choices = f"Get valid subindustries with tyche_inspect(field={('taxonomy.' + industry)!r})."
+                choices = f"Get valid subindustries with mcp__tyche__tyche_inspect(field={('taxonomy.' + industry)!r})."
             else:
-                choices = "Get canonical parent industries with tyche_inspect(field='taxonomy'), then inspect taxonomy.<industry>."
+                choices = "Get canonical parent industries with mcp__tyche__tyche_inspect(field='taxonomy'), then inspect taxonomy.<industry>."
             errors.append(f"{path}.company requires an exact canonical industry/sub_industry pair; "
                           f"received {industry!r} / {subindustry!r}. {choices} Select from evidence; no classification was changed.")
 
@@ -1484,7 +1487,7 @@ def linkedin_field_errors(document: dict) -> list[str]:
             errors.append(f"{path}.linkedin_url_evidence requires the LinkedIn /company/ link it proves in linkedin_url")
         if "employee_range" in company and employee_range_bounds(company.get("employee_range")) is None:
             errors.append(f"{path}.employee_range requires the LinkedIn employee range")
-        if "employee_range" in company or "employee_range_evidence" in company:
+        if "employee_range_evidence" in company or "employee_range" in company and "employee_count_evidence" not in company:
             _validate_company_record(company.get("employee_range_evidence"), company.get("linkedin_url"),
                                      f"{path}.employee_range_evidence", routes, errors)
     return errors
@@ -1634,12 +1637,14 @@ def source_evidence_errors(document, *, run_file=None):
                                          or signal_coverage_errors(request, row, f"accepted[{index}]"))
         if required_signal and (not isinstance(signal, dict) or not _nonempty_text(signal.get("signal"))):
             errors.append(f"accepted[{index}].signal_evidence.signal is required; it is derived from the passing "
-                          "required signal check, so save that check with tyche_review")
+                          "required signal check, so save that check with mcp__tyche__tyche_review")
         evidence = [("account_fit", row.get("account_fit"))]
         if required_signal:
             evidence.append(("signal_evidence", signal))
         if "employee_range_evidence" in company:
             evidence.append(("company.employee_range_evidence", company.get("employee_range_evidence")))
+        if "employee_count_evidence" in company:
+            evidence.append(("company.employee_count_evidence", company.get("employee_count_evidence")))
         for check in row.get("qualification_checks", []):
             if isinstance(check, dict):
                 items = check.get("evidence", [])
