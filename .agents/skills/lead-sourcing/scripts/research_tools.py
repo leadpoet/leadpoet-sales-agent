@@ -389,11 +389,37 @@ TEXT_VARIANT = re.compile(r"(?:text|quote|excerpt|passage).+|quote|excerpt|passa
 CONTACT_KEY = re.compile(r"mail|phone|contact|person|author|name|linkedin|profile", re.I)
 
 
-def native_tool_card(server="tyche"):
+TOOL_SERVER = "tyche"
+_BARE_TOOL_NAME = re.compile(r"(?<!\w)(" + "|".join(sorted(map(re.escape, TOOLS), key=len, reverse=True)) + r")(?!\w)")
+
+
+def callable_name(name, server=TOOL_SERVER):
+    """The only name Codex accepts for a TYCHE tool: it exposes MCP server tools as mcp__<server>__<tool>."""
+    return f"mcp__{server}__{name}"
+
+
+def callable_tool_names(text, server=TOOL_SERVER):
+    """Rewrite every bare TYCHE tool name in model-facing text to its callable name (idempotent).
+
+    Codex answers a call to the bare name with "unsupported call", which models read as the tools being missing
+    (Dec 9 public-company job 3f9ec635: every session after the first called the bare name the prompt used).
+    """
+    return _BARE_TOOL_NAME.sub(lambda match: callable_name(match.group(1), server), text)
+
+
+def tool_name_rule(server=TOOL_SERVER):
+    names = ", ".join(callable_name(name, server) for name in TOOLS)
+    return (f"TYCHE tool names: the TYCHE tools are callable only by their full names: {names}. Codex refuses a "
+            f"TYCHE tool name without the mcp__{server}__ prefix as an unsupported call; that refusal does not mean "
+            "the tools are unavailable, so call the full name. A shorter TYCHE tool name in a file you read means "
+            "the full name.")
+
+
+def native_tool_card(server=TOOL_SERVER):
     calls = []
     for name, (_, schema) in TOOLS.items():
         inputs = [key + ("" if key in schema.get("required", []) else "?") for key in schema["properties"]]
-        calls.append(f"tools.mcp__{server}__{name}({{{', '.join(inputs)}}})")
+        calls.append(f"tools.{callable_name(name, server)}({{{', '.join(inputs)}}})")
     return ("TYCHE's native tools in exec, each taking one object of these inputs (? = optional): "
             + "; ".join(calls) + ". ALL_TOOLS repeats each tool's full description and input schema; "
             "select one tool's entry there when you need its rules.")

@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import random
+import re
 import shutil
 import signal
 import subprocess
@@ -27,9 +28,10 @@ from . import pacing
 from . import relay
 from .pacing import ModelRequestGuard
 from .strategy import COVERAGE_STRATEGY
-from .native_counts import summary as native_call_summary
+from .native_counts import successful_calls, summary as native_call_summary
 from .tools import final_review_status
 from scripts import codex_tyche as runner
+from research_tools import TOOL_SERVER, callable_tool_names, tool_name_rule
 from validate_run import BONUS_PASS_APPROACH, _company_key
 import confirmed_leads
 
@@ -45,6 +47,14 @@ FINAL_REVIEW_RESERVE_SECONDS = runner.FINALIZATION_SECONDS
 PUBLISH_INTERVAL_SECONDS = 2
 MODEL_GUARD_DENIALS = {"budget_exhausted", "budget_paced", "quota_exceeded_openrouter_reserve"}
 MAX_TRANSIENT_WORKER_FAILURES = 20
+# Public-company profile only: consecutive Codex sessions without one successful TYCHE tool call before the host
+# stops (Dec 9 job 3f9ec635 relaunched about 20 sessions that could not reach the tools).
+MAX_TOOLLESS_SESSIONS = 2
+# Public-company profile only: consecutive model-unavailable sessions (Codex saw 429/502, which is also how a gateway
+# refusal can arrive) without a successful TYCHE tool call before research stops; they were relaunched without limit.
+MAX_FAILED_MODEL_SESSIONS = 5
+# Public-company profile only: a failed session whose output names a budget refusal is not retried.
+MODEL_BUDGET_REFUSAL = tuple(sorted(denial.encode() for denial in MODEL_GUARD_DENIALS))
 RESEARCH_WORKERS = 2
 WORKER_LANE_FILE = "worker-{}-lane.txt"
 REVIEW_PACKET_COMPANIES = 1
@@ -132,6 +142,11 @@ def public_company_instructions(requests):
 
 
 def instructions(public_company_requests=None):
+    """Developer instructions: the tool-name rule once, then every TYCHE tool named as the model must call it."""
+    return tool_name_rule() + "\n\n" + callable_tool_names(_instructions(public_company_requests))
+
+
+def _instructions(public_company_requests=None):
     if public_company_requests is not None:
         from research_tools import native_tool_card
         return public_company_instructions(public_company_requests) + "\n" + native_tool_card()
@@ -247,7 +262,7 @@ def tool_configuration(run_file, deadline, response_deadline, public_company_req
                  "TYCHE_FINALIZATION_ONLY", "TYCHE_WIND_DOWN_SECONDS", "TYCHE_UNPRICED_CALLS", "TYCHE_WORKER_ID",
                  "TYCHE_WORKER_GENERATION", "TYCHE_REVIEW_REFUSAL_LIMIT",
                  "TYCHE_REVIEW_PACKET_COMPANIES"] + (["TYCHE_BONUS_PASS", "TYCHE_BONUS_UNTIL"] if BONUS_PASS else [])
-    return ("\n[mcp_servers.tyche]\ncommand = " + json.dumps(sys.executable) + "\nargs = " + json.dumps(args)
+    return ("\n[mcp_servers." + TOOL_SERVER + "]\ncommand = " + json.dumps(sys.executable) + "\nargs = " + json.dumps(args)
             + "\ncwd = " + json.dumps(str(ROOT)) + "\nenv_vars = " + json.dumps(forwarded)
             + f"\nrequired = true\nstartup_timeout_sec = 40\ntool_timeout_sec = {TOOL_TIMEOUT_SECONDS}\n"
               'default_tools_approval_mode = "approve"\n')
@@ -344,7 +359,7 @@ class Publisher:
 def _codex_once(runtime, environment, run_dir, prompt, remaining, receipt):
     log = Path(run_dir) / "codex.log"
     with tempfile.TemporaryFile() as incoming, tempfile.TemporaryFile(dir=run_dir) as output:
-        incoming.write(prompt.encode())
+        incoming.write(callable_tool_names(prompt).encode())
         incoming.seek(0)
         process = subprocess.Popen(
             [runtime.CODEX_BINARY, "exec", "--skip-git-repo-check", "--ephemeral", "--color", "never",
@@ -370,7 +385,9 @@ def _codex_once(runtime, environment, run_dir, prompt, remaining, receipt):
             output.seek(max(0, output.seek(0, os.SEEK_END) - 4096))
             ending = output.read()
             receipt.update(model_unavailable=bool(process.returncode) and any(
-                marker in ending for marker in MODEL_UNAVAILABLE_TURN))
+                marker in ending for marker in MODEL_UNAVAILABLE_TURN),
+                model_budget_refused=bool(process.returncode) and any(
+                    marker in ending for marker in MODEL_BUDGET_REFUSAL))
             output.seek(0)
             try:
                 with _CODEX_LOG_LOCK:
@@ -402,9 +419,11 @@ class ArenaHost:
     receipts_directory = "worker-executions"
 
     def __init__(self, runtime, run_dir, session, research_deadline, response_deadline, publisher, guard,
-                 session_factory=None):
+                 session_factory=None, public_company_requests=None):
         self.runtime, self.run_dir, self.session = runtime, run_dir, session
         self.session_factory = session_factory
+        self.public_company_requests = public_company_requests
+        self.toolless_sessions = self.failed_model_sessions = 0
         self.research_deadline, self.response_deadline = research_deadline, response_deadline
         self.publisher, self.guard = publisher, guard
         self.transient_failures = 0
@@ -504,6 +523,37 @@ class ArenaHost:
     def research_report(self, run_dir):
         self.publisher.publish()
 
+    def sourcing_exhausted(self, run_file):
+        """Public-company profile: the reason no research session can add evidence, once every approved request
+        has been attempted (the lookup tool refuses a repeated request and the profile allows no other source)."""
+        if self.public_company_requests is None:
+            return None
+        return "approved_sources_exhausted" if approved_requests_attempted(
+            run_file, self.public_company_requests) else None
+
+    def _public_session_stop(self, calls_before, code, receipt):
+        """Public-company profile: why the host must not relaunch this session, or None.
+
+        A failed session the gateway refused for budget is not retried. Without one successful TYCHE tool call,
+        MAX_TOOLLESS_SESSIONS consecutive sessions, or MAX_FAILED_MODEL_SESSIONS consecutive model-unavailable
+        sessions, stop the run instead of spending the budget and clock on relaunches. A successful tool call
+        resets both counts; an unknown count changes nothing."""
+        if code and receipt.get("model_budget_refused"):
+            return "model_budget_refused"
+        calls_after = successful_calls(self.run_dir / "results.json")
+        if calls_before is None or calls_after is None:
+            return None
+        if calls_after > calls_before:
+            self.toolless_sessions = self.failed_model_sessions = 0
+        elif code and receipt.get("model_unavailable"):
+            self.failed_model_sessions += 1
+        else:
+            self.toolless_sessions += 1
+            self.failed_model_sessions = 0
+        if self.toolless_sessions >= MAX_TOOLLESS_SESSIONS:
+            return "tools_unreachable"
+        return "model_calls_refused" if self.failed_model_sessions >= MAX_FAILED_MODEL_SESSIONS else None
+
     def bonus_pass(self, request_file, env):
         """Once per run, after research ends with the company target met: one Codex session in which the model may add
         an optional later intent signal to the published companies through the ordinary lookup and review tools
@@ -591,15 +641,23 @@ class ArenaHost:
             save()
             environment = dict(self.session, **{k: v for k, v in worker_env.items() if k.startswith("TYCHE_")})
             environment["TYCHE_FINALIZATION_ONLY"] = "1" if terminal else "0"
+            public = self.session.get("TYCHE_PUBLIC_COMPANY_PROFILE") == "1"
             try:
                 while True:
                     self.guard.final_review = terminal
+                    calls_before = successful_calls(self.run_dir / "results.json") if public else None
                     try:
                         code = _codex_once(self.runtime, environment, self.run_dir, command[-1], remaining,
                                            _Receipt(receipt, save))
                     finally:
                         self.guard.final_review = False
                     unavailable = bool(receipt.get("model_unavailable"))
+                    # A local guard denial keeps its own handling (research closes, final review follows).
+                    stop = (self._public_session_stop(calls_before, code, receipt)
+                            if public and not self.guard.denial else None)
+                    if stop:
+                        execution["failure_kind"] = stop
+                        break
                     if (not code or self.guard.denial
                             or not unavailable and self.transient_failures >= MAX_TRANSIENT_WORKER_FAILURES):
                         break
@@ -655,7 +713,9 @@ class ArenaHost:
         runner.write_worker_status(request_file, status)
         kind = execution.get("failure_kind")
         if type(kind) is not str or kind not in {"deadline_reached", "cancelled", "model_usage_limit",
-                                                   "invalid_saved_state", "startup_timeout", "host_limit"}:
+                                                   "invalid_saved_state", "startup_timeout", "host_limit",
+                                                   "tools_unreachable", "model_budget_refused",
+                                                   "model_calls_refused"}:
             kind = "none" if kind is None else "other"
         code = execution.get("exit_code")
         print(json.dumps({"tyche_arena_worker_exit": {
@@ -666,6 +726,34 @@ class ArenaHost:
             "remaining_response_seconds": round(max(0, self.response_deadline - time.monotonic()), 3)}}),
             file=sys.stderr, flush=True)
         return status, execution
+
+
+_ROUTE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}")
+
+
+def approved_requests_attempted(run_file, requests):
+    """True when every approved public-company page has a saved lookup attempt in this run.
+
+    An unsent local refusal (config_error before any paid call) does not count: the lookup tool lets the model
+    send that request again. Unreadable state counts as not attempted, so research is never cut short by it."""
+    run_file = Path(run_file)
+    try:
+        wanted = {item["payload"]["url"] for item in requests}
+        routes = json.loads(run_file.read_text(encoding="utf-8")).get("routes") or []
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+    attempted = set()
+    for route in routes if isinstance(routes, list) else []:
+        if (not isinstance(route, dict) or route.get("provider") != "deepline" or route.get("tool") != "firecrawl_scrape"
+                or route.get("provider_status") == "config_error" and not route.get("paid_calls")
+                or not isinstance(route.get("route_id"), str) or not _ROUTE_ID.fullmatch(route["route_id"])):
+            continue
+        try:
+            saved = json.loads((run_file.parent / "receipts" / (route["route_id"] + ".json")).read_text(encoding="utf-8"))
+            attempted.add(saved["attempt"]["request"]["payload"]["url"])
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return bool(wanted) and wanted <= attempted
 
 
 def later_signal_count(run_file):
@@ -879,8 +967,9 @@ def _research(runtime, run_dir, run_file, request_file, publisher, guard, resear
                       "If inspection returns a saved request, continue that run without reconstructing its request; "
                       "otherwise follow the returned blocker or error guidance. Research once the run is ready.\n\n"
                       + request_file.read_text(encoding="utf-8") + opening_plan(publisher.icp, evaluation_date()))
+        prompt = callable_tool_names(prompt)
         host = ArenaHost(runtime, run_dir, session, research_deadline, response_deadline, publisher, guard,
-                         session_factory=configured_session)
+                         session_factory=configured_session, public_company_requests=public_company_requests)
         code = runner.supervise_worker([runtime.CODEX_BINARY, "exec", prompt], request_file, session,
                                        Path(session["CODEX_HOME"]), host=host)
         if code not in (0, 2):

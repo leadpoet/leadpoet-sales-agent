@@ -14,6 +14,10 @@ For a licensed public-company research run, the trusted host can pass
 `run_task`. Each frozen payload contains an approved HTTPS company HTML URL, `formats=["markdown"]`,
 `onlyMainContent=true`, `proxy="basic"` and `parsers=[]`. The assigned model chooses which supplied
 pages to capture through `tyche_lookup` and assesses the evidence. Claims, reviews and final delivery
-use the normal Tyche tools. Unsupported qualifications can produce an empty company list.
+use the normal Tyche tools. Unsupported qualifications can produce an empty company list. Once every
+supplied request has been attempted while research is still incomplete, the host runs one final review and
+then stops with `approved_sources_exhausted`. It also stops with `tools_unreachable` after two consecutive
+sessions without a successful Tyche call, and stops research when the gateway refuses or keeps failing model calls.
+Codex exposes the tools only as `mcp__tyche__tyche_*`, and every prompt and tool reply uses those names.
 
 For synthetic workflows the operator can pass a verified pre-turn checkpoint to `run_task`. The next model sees the original conversation and tools. The harness restores the simulated files, world and action history before the next call. An optional recorder receives the full tool result and the state before each decision, including the last state when inference fails. The operator controls storage and consent.

@@ -11,7 +11,7 @@ def run_research(command, request_file, env, profile, count=2, *, host=None):
     except ImportError:
         import codex_tyche as launcher
     import run_coordination as coordination
-    from research_tools import ResearchTools
+    from research_tools import ResearchTools, callable_tool_names
     from run_attempt import recover_completed_attempts
     from validate_run import DELIVERY_STOPS, _company_key
     host = host or launcher.LocalHost()
@@ -105,7 +105,7 @@ def run_research(command, request_file, env, profile, count=2, *, host=None):
             "If stop=continue, do useful research. If stop is terminal, save your current judgments and end; "
             "the supervisor waits for all researchers and runs one final review/export. Never spawn additional workers.")
         worker_command = list(command)
-        worker_command[-1] = prompt
+        worker_command[-1] = callable_tool_names(prompt)
         attempts[worker] = attempts.get(worker, 0) + 1
         before = run_file.read_bytes() if run_file.exists() else None
         print(json.dumps({"worker": worker, "attempt": attempts[worker], "phase": "research",

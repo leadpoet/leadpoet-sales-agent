@@ -91,7 +91,8 @@ def research_environment():
 
 
 def standing_instructions():
-    return worker_instructions() if CODE_MODE else ISOLATION_INSTRUCTIONS
+    from research_tools import callable_tool_names, tool_name_rule
+    return tool_name_rule() + ' ' + callable_tool_names(worker_instructions() if CODE_MODE else ISOLATION_INSTRUCTIONS)
 
 
 FINAL_REVIEW_TOOL_OUTPUT_TOKENS = 100_000
@@ -328,7 +329,7 @@ def recover_stopped_workers(run_file, *, receipts_directory='model-usage'):
 
 
 def _supervise_worker(command, request_file, env, profile, *, host=None):
-    from research_tools import ResearchTools
+    from research_tools import ResearchTools, callable_tool_names
     from run_attempt import recover_completed_attempts
     from validate_run import DELIVERY_STOPS
     host = host or LocalHost()
@@ -344,6 +345,8 @@ def _supervise_worker(command, request_file, env, profile, *, host=None):
     failed_exits = 0
     unchanged_exits = 0
     attempt = 0
+    sources_exhausted = None
+    exhausted_finalized = False
     continuation = ('Continue the SAME saved run at ' + str(run_file) + '. '
         'Read the local skill. Preserve the saved request, start time, ledger, '
         'pending calls and evidence. The saved request is authoritative. Judge current evidence, including newer receipts; '
@@ -386,6 +389,20 @@ def _supervise_worker(command, request_file, env, profile, *, host=None):
             status['partial_export'] = host.export_partial(run_file, env)
             write_worker_status(request_file, status)
             return 1
+        # A host with a fixed source list (the Arena public-company profile) reports when every source has been
+        # tried. More research sessions cannot add evidence then: review once, and stop if delivery is still refused.
+        exhausted = getattr(host, 'sourcing_exhausted', None)
+        sources_exhausted = (exhausted(run_file) if callable(exhausted) and document is not None and stop == 'continue'
+                             else None)
+        if sources_exhausted:
+            if exhausted_finalized:
+                status = {'status': 'blocked', 'delivery_allowed': False, 'reason': sources_exhausted,
+                          'run_file': str(run_file), 'partial_export': host.export_partial(run_file, env),
+                          'resume': 'Every approved source was attempted and final review did not allow delivery; '
+                                    'more research sessions cannot add evidence.'}
+                write_worker_status(request_file, status)
+                return 1
+            terminal = True
         closes = research_close(request_file)
         if attempt and not terminal and closes is not None and closes - time.time() < MIN_RESEARCH_SECONDS:
             waits = [moment - time.time() for moment in (closes, limit) if moment is not None and moment > time.time()]
@@ -404,7 +421,7 @@ def _supervise_worker(command, request_file, env, profile, *, host=None):
                     from parallel_sourcing import run_research
                 research_command = list(command)
                 if attempt:
-                    research_command[-1] = continuation
+                    research_command[-1] = callable_tool_names(continuation)
                 run_research(research_command, request_file, env, profile, int(env['TYCHE_PARALLEL_WORKERS']), host=host)
                 attempt += 1
                 continue
@@ -426,9 +443,12 @@ def _supervise_worker(command, request_file, env, profile, *, host=None):
                 + (f'If an exec cell emits the full review packet, use the first-line directive `// @exec: {{"max_output_tokens": {FINAL_REVIEW_TOOL_OUTPUT_TOKENS}}}`. '
                    if env.get('TYCHE_CODE_MODE') != '0' else '') +
                 'Reuse a complete saved packet and batch independent saved reads whose inputs you know. '
-                'If corrections leave the target incomplete, save them and return; the supervisor will '
-                're-evaluate remaining time and budget before allowing more research.' if terminal else
+                + ('Every approved source has been attempted, so no more research is possible: save your final '
+                   'judgments from the saved evidence, then return. ' if sources_exhausted else
+                   'If corrections leave the target incomplete, save them and return; the supervisor will '
+                   're-evaluate remaining time and budget before allowing more research.') if terminal else
                 'Use tyche_inspect first. Continue useful sourcing while budget and time remain, then review and deliver.')
+        worker_command[-1] = callable_tool_names(worker_command[-1])
         startup_until = time.time() + STARTUP_SECONDS
         def worker_deadline():
             return (research_deadline(request_file, env['TYCHE_RUN_STARTED_AT'])
@@ -438,16 +458,24 @@ def _supervise_worker(command, request_file, env, profile, *, host=None):
             worker_command, request_file, worker_env, profile,
             deadline=(lambda: finishing_until) if terminal else worker_deadline,
             terminal=terminal, attempt=attempt)
+        exhausted_finalized = exhausted_finalized or bool(terminal and sources_exhausted)
         if status['delivery_allowed']:
             return 0 if execution['status'] == 'complete' else 2
         failure = execution.get('failure_kind')
+        if failure in {'model_budget_refused', 'model_calls_refused'}:
+            # The gateway refused model calls (budget) or kept failing them: no more research; final review gets one chance.
+            if terminal:
+                status.update(status='blocked', reason=failure)
+                write_worker_status(request_file, status)
+                return 1
+            research_window_closed = True
         if failure == 'deadline_reached':
             if terminal:
                 status.update(status='blocked', reason='finalization_timeout')
                 write_worker_status(request_file, status)
                 return 1
             research_window_closed = True
-        if execution.get('cleanup_error') or failure in {'cancelled', 'model_usage_limit', 'invalid_saved_state', 'startup_timeout', 'host_limit'}:
+        if execution.get('cleanup_error') or failure in {'cancelled', 'model_usage_limit', 'invalid_saved_state', 'startup_timeout', 'host_limit', 'tools_unreachable'}:
             status.update(status='blocked', reason=execution.get('cleanup_error') or failure)
             write_worker_status(request_file, status)
             return 1
@@ -992,7 +1020,8 @@ def main():
                 command.extend(['--sandbox', 'read-only', '-c', 'web_search="disabled"',
                                 '-c', 'sandbox_workspace_write.network_access=false',
                                 '--disable', 'unbounded_connection_retries'])
-            command.append(SMOKE_PROMPT if args.smoke else args.prompt)
+            from research_tools import callable_tool_names
+            command.append(callable_tool_names(SMOKE_PROMPT if args.smoke else args.prompt))
         else:
             command = [env['TYCHE_CODEX_BINARY'], *overrides]
             if args.prompt:
