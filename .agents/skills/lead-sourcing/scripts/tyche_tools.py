@@ -166,12 +166,15 @@ class SandboxedTools:
 
 REPEATED_REFUSAL_NOTE = (" This identical call was refused {count} times with this message. Change the input as the "
                          "message says, use another tool, or end this invocation if no tool can make progress.")
+SAME_REFUSAL_NOTE = (" This same refusal was returned {count} times in a row although the input changed: the changes "
+                     "did not touch what it names. Correct exactly the field or passage it names and keep the rest.")
 
 
 def serve(session, incoming=sys.stdin, outgoing=sys.stdout, *, tools=TOOLS):
     lock = threading.Lock()
     futures = {}
     refused = {}
+    streaks = {}  # tool name -> (last refusal text, refusals in a row with that text)
 
     def send(message):
         with lock:
@@ -194,18 +197,23 @@ def serve(session, incoming=sys.stdin, outgoing=sys.stdout, *, tools=TOOLS):
             with lock:
                 for key in [key for key in refused if key[0] == params.get("name")]:
                     del refused[key]
+                streaks.pop(params.get("name"), None)
         except Exception as exc:
-            text, count = str(exc), 0
+            text, count, streak = str(exc), 0, 0
             try:
                 key = (params.get("name"), json.dumps(params.get("arguments", {}), sort_keys=True, default=str), text)
                 with lock:
                     if len(refused) >= 1000:
                         refused.clear()
                     count = refused[key] = refused.get(key, 0) + 1
+                    last, run = streaks.get(params.get("name"), (None, 0))
+                    streak = run + 1 if last == text else 1
+                    streaks[params.get("name")] = (text, streak)
             except Exception:
                 pass
-            response = {"content": [{"type": "text", "text": text + (REPEATED_REFUSAL_NOTE.format(count=count)
-                                                                   if count >= 3 else "")}], "isError": True}
+            note = (REPEATED_REFUSAL_NOTE.format(count=count) if count >= 2
+                    else SAME_REFUSAL_NOTE.format(count=streak) if streak >= 2 else "")
+            response = {"content": [{"type": "text", "text": text + note}], "isError": True}
         send({"jsonrpc": "2.0", "id": ident, "result": response})
 
     pool = ThreadPoolExecutor(max_workers=3)
