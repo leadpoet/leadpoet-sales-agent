@@ -43,5 +43,49 @@ class EncodedArgumentRefusalTests(unittest.TestCase):
             research_tools.validate(arguments, research_tools.TOOLS["tyche_review"][1])
 
 
+class MissingOuterCloserTests(unittest.TestCase):
+    """Round N job 0215e5eb (Dec 10): every one of the 18 tyche_review calls that sent companies as a string was
+    complete except for its final "]". The refusal blamed double quotes, the model concluded there was a size limit,
+    and it spent the run's budget shrinking its review instead of submitting it."""
+
+    COMPANY = {"target": "upstart.com", "decision": "accept", "reason": 'calls itself the "leading" AI lender.',
+               "qualification_checks": [{"criterion_id": "signal:0", "claim": "Partnered with a credit union.",
+                                         "status": "pass", "evidence": {
+                                             "ref": "lookup-15fa0bd7628c46ba8f7fdd51:0", "text": "has partnered",
+                                             "date": "2026-05-13", "date_basis": "observed_current"}}]}
+
+    def test_a_string_missing_only_its_final_bracket_is_decoded(self):
+        companies = json.dumps([self.COMPANY])
+        self.assertTrue(companies.endswith('"observed_current"}}]}]'))
+        for text in (companies[:-1], companies[:-1] + "\n  "):
+            with self.subTest(text=text[-12:]):
+                arguments = research_tools.tolerant_arguments("tyche_review", {"companies": text})
+                self.assertEqual(arguments, {"companies": [self.COMPANY]})
+
+    def test_an_object_missing_only_its_final_brace_is_decoded(self):
+        arguments = research_tools.tolerant_arguments("tyche_start", {"request": '{"target_count": 1, "icp": {"a": [1]}'})
+        self.assertEqual(arguments, {"request": {"target_count": 1, "icp": {"a": [1]}}})
+
+    def test_a_decoded_string_still_meets_the_schema(self):
+        arguments = research_tools.tolerant_arguments("tyche_review", {"companies": '[{"decision": "accept"}'})
+        self.assertEqual(arguments, {"companies": [{"decision": "accept"}]})
+        with self.assertRaisesRegex(ValueError, r"input.companies\[0\] missing fields: .*target"):
+            research_tools.validate(arguments, research_tools.TOOLS["tyche_review"][1])
+
+    def test_any_other_unfinished_string_is_still_refused(self):
+        whole = json.dumps([self.COMPANY])
+        for text in (whole[:-2], whole[:-3], whole[: whole.index("has partnered") + 4], '[{"target": "upstart.com"}]]',
+                     '{"target": "upstart.com"} [', '[{"target": "upstart.com"}, ', '[{"target": "upstart.com"} {'):
+            with self.subTest(text=text[-16:]), self.assertRaises(ValueError) as caught:
+                research_tools.tolerant_arguments("tyche_review", {"companies": text})
+            self.assertIn("input.companies must be the array itself, not a string", str(caught.exception))
+
+    def test_an_unclosed_string_is_not_blamed_on_quotes(self):
+        with self.assertRaises(ValueError) as caught:
+            research_tools.tolerant_arguments("tyche_review", {"companies": '[{"target": "upstart.com"'})
+        self.assertIn("The string ends before all of its brackets are closed.", str(caught.exception))
+        self.assertNotIn("must be escaped", str(caught.exception))
+
+
 if __name__ == "__main__":
     unittest.main()

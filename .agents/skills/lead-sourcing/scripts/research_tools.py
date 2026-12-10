@@ -479,6 +479,36 @@ def refuse_long_quote(text, label):
                          "shows the source); a whole page is not evidence.")
 
 
+def unterminated_outer(text, constant):
+    """Decode a JSON string whose only fault is a missing closer for its outermost array or object.
+
+    Round N job 0215e5eb (Dec 10): all 18 tyche_review calls that sent companies as a string (413 to 9,511
+    characters) were complete except for the final "]", and so were 4 of Round L's 6. The model read the refusals
+    as a size limit and spent the run's budget shrinking its review. Nothing deeper is repaired: a string with
+    another open bracket, an open string or any other fault still gets the refusal."""
+    body = text.strip()
+    if body[:1] not in ("[", "{"):
+        return None
+    depth, in_string, escaped = 0, False, False
+    for char in body:
+        if in_string:
+            escaped, in_string = (False, True) if escaped else (char == "\\", char != '"')
+        elif char == '"':
+            in_string = True
+        elif char in "[{":
+            depth += 1
+        elif char in "]}":
+            depth -= 1
+            if depth < 1:
+                return None
+    if in_string or depth != 1:
+        return None
+    try:
+        return json.loads(body + ("]" if body[0] == "[" else "}"), parse_constant=constant)
+    except (ValueError, RecursionError):
+        return None
+
+
 def tolerant_arguments(name, arguments):
     if not isinstance(arguments, dict):
         return arguments
@@ -497,11 +527,15 @@ def tolerant_arguments(name, arguments):
             if not text.strip():
                 continue
             kind = TOOLS[name][1]["properties"][key]["type"]
-            quote = (" A double quote inside a text value must be escaped."
-                     if exc.msg.startswith(("Expecting ',' delimiter", "Expecting ':' delimiter")) else "")
-            raise ValueError(f"input.{key} must be the {kind} itself, not a string. This string is not valid JSON "
-                             f"either ({exc.msg} at character {exc.pos}, near {text[max(0, exc.pos - 40):exc.pos + 10]!r})."
-                             f"{quote} Pass the {kind} directly.") from None
+            at_end = exc.pos >= len(text.rstrip())
+            decoded = unterminated_outer(text, constant) if at_end else None
+            if not isinstance(decoded, kinds[kind]):
+                hint = (" The string ends before all of its brackets are closed." if at_end else
+                        " A double quote inside a text value must be escaped."
+                        if exc.msg.startswith(("Expecting ',' delimiter", "Expecting ':' delimiter")) else "")
+                raise ValueError(f"input.{key} must be the {kind} itself, not a string. This string is not valid JSON "
+                                 f"either ({exc.msg} at character {exc.pos}, near "
+                                 f"{text[max(0, exc.pos - 40):exc.pos + 10]!r}).{hint} Pass the {kind} directly.") from None
         except (ValueError, RecursionError):
             continue
         if isinstance(decoded, kinds[TOOLS[name][1]["properties"][key]["type"]]):
