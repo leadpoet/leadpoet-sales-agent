@@ -100,6 +100,18 @@ class GatewayRefusalClosureTests(SavedRunCase):
         status = json.loads((self.run_dir / "worker-status.json").read_text())
         self.assertEqual((status["delivery_allowed"], status["reason"]), (False, "model_budget_refused"))
 
+    def test_a_record_that_cannot_be_written_changes_nothing(self):
+        def finish_only(environment):
+            return self.tools(environment).call("tyche_finish", {})
+
+        with mock.patch.object(pacing.ModelRequestGuard, "record_gateway_refusal", side_effect=AttributeError("x")):
+            code, launched, _, _ = self.supervise(
+                [(self.accepted_with_one_page_uncaptured, 1, True), (finish_only, 1, True)],
+                quota=lambda: snapshot(159981))
+        self.assertEqual((code, [phase for phase, _ in launched]), (1, ["0", "1"]))  # the final review still ran
+        status = json.loads((self.run_dir / "worker-status.json").read_text())
+        self.assertEqual((status["delivery_allowed"], status["reason"]), (False, "model_budget_refused"))
+
     def test_the_record_is_bounded(self):
         environment = dict(self.env, TYCHE_FINALIZATION_ONLY="0")
         self.research(environment, [0], accept=False)

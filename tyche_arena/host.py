@@ -732,7 +732,7 @@ class ArenaHost:
                 # deliver what the saved evidence supports. A record that cannot be written changes nothing else.
                 try:
                     self.guard.record_gateway_refusal()
-                except (OSError, ValueError, KeyError, TypeError):
+                except Exception:  # e.g. AttributeError from a malformed saved run; never skip the final review
                     pass
             if self.guard.denial and execution.get("failure_kind") is None:
                 execution["failure_kind"] = "deadline_reached"
