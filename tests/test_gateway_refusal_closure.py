@@ -1,0 +1,124 @@
+"""A gateway budget refusal closes public-company research, so the final review can deliver an accepted company.
+
+Round L job 7125d5e2 (Dec 9): Upstart was accepted and confirmed, but one approved page was never captured, so the
+sources were not exhausted, and the gateway refused the next research turn at 159,981 of 200,000 microusd because its
+worst-case hold for that turn (about 48,000 microusd at a 220 KB context) did not fit. The local research ceiling
+(180,000) was never reached, so no closure existed: the stop check stayed `continue`, mcp__tyche__tyche_finish returned
+no review packet in two final-review sessions, and the job failed with 40,000 microusd of room left. These tests drive
+the real tools, broker, host and supervisor; only the provider transport, the quota snapshot and the Codex process are
+replaced."""
+import json
+import time
+from unittest import mock
+
+from tyche_arena import host, pacing
+from scripts import codex_tyche as runner
+import arena_research_stop
+from tests.test_public_source_closure import APPROVED_FILING, SavedRunCase, source
+
+UNCAPTURED = source("https://acme-data.example/investors/filing-index.html")
+CAP = 200000
+
+
+def snapshot(spent, *, cap=CAP, remaining=40):
+    return {"sourcing_cost": {"settled_microusd": spent, "success_unresolved_microusd": 0,
+                              "per_qualified_pair_cap_microusd": cap, "admission_cap_microusd": cap},
+            "providers": {"openrouter": {"remaining": remaining}}}
+
+
+class GatewayRefusalClosureTests(SavedRunCase):
+    approved = APPROVED_FILING + [UNCAPTURED]
+
+    def supervise(self, sessions, *, quota):
+        """The real supervisor and Arena host; each session is (scripted model turns, Codex exit, gateway refused)."""
+        publisher = host.Publisher(self.run_dir, self.icp, 5, mock.Mock())
+        arena = host.ArenaHost(None, self.run_dir, {"TYCHE_PUBLIC_COMPANY_PROFILE": "1"}, time.monotonic() + 3000,
+                               time.monotonic() + 3500, publisher, pacing.ModelRequestGuard(self.run_file),
+                               public_company_requests=self.approved)
+        launched, results = [], []
+
+        def codex(runtime, environment, run_dir, prompt, remaining, receipt):
+            launched.append((environment["TYCHE_FINALIZATION_ONLY"], prompt))
+            turns, code, refused = sessions.pop(0)
+            results.append(turns(environment))
+            if refused:
+                receipt.update(model_budget_refused=True)  # Codex printed "unexpected status 402"
+            return code
+
+        with mock.patch.object(host, "_codex_once", side_effect=codex), \
+                mock.patch.object(pacing, "_snapshot", side_effect=quota), \
+                mock.patch.object(host.time, "sleep", side_effect=AssertionError("no retry pause expected")):
+            code = runner.supervise_worker(["/test/codex", "exec", "first prompt"], self.request_file, self.env,
+                                           self.run_dir, host=arena)
+        return code, launched, results, publisher
+
+    def accepted_with_one_page_uncaptured(self, environment):
+        result = self.research(environment, [0, 1, 2], headcount=True)
+        # The round L state: one company accepted, an approved page never captured, and no closure.
+        self.assertEqual(result["status"], "needs_research")
+        self.assertEqual(self.overview()["stop"], "continue")
+        self.assertFalse((self.run_dir / arena_research_stop.FILE).exists())
+        return result
+
+    def test_a_gateway_refusal_lets_the_final_review_deliver(self):
+        code, launched, results, publisher = self.supervise(
+            [(self.accepted_with_one_page_uncaptured, 1, True), (self.final_review, 0, False)],
+            quota=lambda: snapshot(159981))
+        self.assertEqual(code, 0)
+        self.assertEqual([phase for phase, _ in launched], ["0", "1"])  # one research session, one final review
+        self.assertNotIn("Every approved source has been attempted", launched[1][1])
+        self.assertEqual(results[1], {"status": "arena_output_validated", "delivery_allowed": True, "company_count": 1})
+        closure = json.loads((self.run_dir / arena_research_stop.FILE).read_text())
+        self.assertEqual((closure["cause"], closure["policy"], closure["cost"]["settled_microusd"]),
+                         ("model_budget_refused", arena_research_stop.POLICY, 159981))
+        progress = self.overview()
+        self.assertEqual((progress["stop"], progress["stop_reason"], progress["errors"]),
+                         (arena_research_stop.DECISION, "model_budget_refused", []))
+        review = host.final_review_status(self.run_file)
+        self.assertEqual((review["status"], review["delivery_allowed"]), ("validated", True))
+        status = json.loads((self.run_dir / "worker-status.json").read_text())
+        self.assertEqual((status["delivery_allowed"], status["reason"], status["published_count"]),
+                         (True, "verified_final_review", 1))
+        self.assertEqual((publisher.latest_held, publisher.latest_unconfirmed, publisher.rows),
+                         (0, 0, review["rows"]))
+        # Research model calls stay refused once closed; final review calls do not.
+        self.assertEqual(pacing.refusal(self.run_file, snapshot={}), "model_budget_refused")
+        self.assertIsNone(pacing.refusal(self.run_file, snapshot={}, final_review=True))
+
+    def test_without_a_quota_snapshot_nothing_changes(self):
+        """No snapshot, no record: the run keeps the old outcome (no packet, blocked after the final review)."""
+        def finish_only(environment):
+            result = self.tools(environment).call("tyche_finish", {})
+            self.assertEqual((result["status"], result.get("review_ref")), ("needs_research", None))
+            return result
+
+        code, launched, _, _ = self.supervise(
+            [(self.accepted_with_one_page_uncaptured, 1, True), (finish_only, 1, True)], quota=lambda: None)
+        self.assertEqual(code, 1)
+        self.assertEqual([phase for phase, _ in launched], ["0", "1"])
+        self.assertFalse((self.run_dir / arena_research_stop.FILE).exists())
+        status = json.loads((self.run_dir / "worker-status.json").read_text())
+        self.assertEqual((status["delivery_allowed"], status["reason"]), (False, "model_budget_refused"))
+
+    def test_the_record_is_bounded(self):
+        environment = dict(self.env, TYCHE_FINALIZATION_ONLY="0")
+        self.research(environment, [0], accept=False)
+        guard = pacing.ModelRequestGuard(self.run_file)
+        with mock.patch.object(pacing, "_snapshot", return_value=snapshot(CAP)):
+            self.assertFalse(guard.record_gateway_refusal())  # at the hard cap the final review has no room
+        with mock.patch.object(pacing, "_snapshot", return_value={"sourcing_cost": snapshot(1000)["sourcing_cost"]}):
+            self.assertFalse(guard.record_gateway_refusal())  # no model-call quota in the snapshot
+        guard.final_review = True
+        with mock.patch.object(pacing, "_snapshot", return_value=snapshot(1000)):
+            self.assertFalse(guard.record_gateway_refusal())  # a refusal during final review closes nothing
+        self.assertFalse((self.run_dir / arena_research_stop.FILE).exists())
+        # The local pacing threshold is unchanged: a budget_paced record below the ceiling is still refused.
+        event = {"observed_at": time.time(), "denied_at": time.time(), "published_count": 0,
+                 "cost": snapshot(1000)["sourcing_cost"], "remaining_model_calls": 40}
+        with self.assertRaisesRegex(ValueError, "budget threshold was not reached"):
+            arena_research_stop.write(self.run_file, dict(event, cause="budget_paced"))
+        guard.final_review = False
+        with mock.patch.object(pacing, "_snapshot", return_value=snapshot(1000)):
+            self.assertTrue(guard.record_gateway_refusal())
+            self.assertFalse(guard.record_gateway_refusal())  # written once
+        self.assertEqual(pacing.closure(self.run_file)["cause"], "model_budget_refused")

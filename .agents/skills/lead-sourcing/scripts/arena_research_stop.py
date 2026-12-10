@@ -13,7 +13,7 @@ import time
 
 FILE = "arena-research-stop.json"
 SCHEMA = "tyche.arena.research_stop.v1"
-POLICY = "request_budget_allowance_final_review_reserve_v4"
+POLICY = "request_budget_allowance_final_review_reserve_v5"
 DECISION = "arena_research_limit_reached"
 RESERVE_COMPANIES = Decimal("0.1")
 FINAL_REVIEW_MARGIN = Decimal("0.04")
@@ -21,7 +21,12 @@ MODEL_RESERVE = 4
 MAX_SNAPSHOT_AGE_SECONDS = 20
 COST_FIELDS = {"settled_microusd", "success_unresolved_microusd",
                "per_qualified_pair_cap_microusd", "admission_cap_microusd"}
-CAUSES = {"budget_paced", "quota_exceeded_openrouter_reserve"}
+# The gateway refused a research model call (HTTP 402): its worst-case hold for the next turn no longer fits
+# Leadpoet's limit. At a small job cap that happens well below the local research ceiling (round L job 7125d5e2:
+# refused at 160,000 of 200,000 microusd with a 40,000 microusd final-review room), so the refusal itself closes
+# research and the final review may deliver what the saved evidence supports.
+GATEWAY_REFUSAL = "model_budget_refused"
+CAUSES = {"budget_paced", "quota_exceeded_openrouter_reserve", GATEWAY_REFUSAL}
 # Public-company profile: every approved page has a saved lookup attempt, and the profile allows no other source.
 SOURCES_EXHAUSTED = "sources_exhausted"
 SOURCES_POLICY = "approved_public_sources_attempted_v1"
@@ -190,6 +195,8 @@ def _check(proof, document, ledger, now):
     if proof["cause"] == "budget_paced":
         if spent < ceiling:
             raise ValueError("Arena closure budget threshold was not reached")
+    elif proof["cause"] == GATEWAY_REFUSAL:
+        pass  # the gateway's refusal is the threshold; the hard-cap check above still applies
     elif spent >= ceiling or remaining > MODEL_RESERVE:
         raise ValueError("Arena closure model reserve threshold was not reached")
     ids = proof["provider_call_ids"]

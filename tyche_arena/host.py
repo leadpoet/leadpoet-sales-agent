@@ -45,7 +45,8 @@ DEFAULT_WALL_CLOCK_SECONDS = 45 * 60
 EXIT_MARGIN_SECONDS = 150
 FINAL_REVIEW_RESERVE_SECONDS = runner.FINALIZATION_SECONDS
 PUBLISH_INTERVAL_SECONDS = 2
-MODEL_GUARD_DENIALS = {"budget_exhausted", "budget_paced", "quota_exceeded_openrouter_reserve", "sources_exhausted"}
+MODEL_GUARD_DENIALS = {"budget_exhausted", "budget_paced", "quota_exceeded_openrouter_reserve", "sources_exhausted",
+                       "model_budget_refused"}
 MAX_TRANSIENT_WORKER_FAILURES = 20
 # Public-company profile only: consecutive Codex sessions that could not use the TYCHE tools (they exited normally
 # without a successful call, or Codex reported an MCP startup or tool failure) before the host stops (Dec 9 job
@@ -725,6 +726,14 @@ class ArenaHost:
                 execution["failure_kind"] = "deadline_reached"
             receipt.update(finished_at=time.time(), process_group_id=None)
             save()
+            if (not terminal and execution.get("failure_kind") == "model_budget_refused"
+                    and isinstance(self.guard, pacing.ModelRequestGuard)):
+                # The gateway's per-turn hold, not the local ceiling, ended research: close it so the final review can
+                # deliver what the saved evidence supports. A record that cannot be written changes nothing else.
+                try:
+                    self.guard.record_gateway_refusal()
+                except (OSError, ValueError, KeyError, TypeError):
+                    pass
             if self.guard.denial and execution.get("failure_kind") is None:
                 execution["failure_kind"] = "deadline_reached"
             if not terminal and isinstance(self.guard, pacing.ModelRequestGuard):

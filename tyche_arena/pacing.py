@@ -199,6 +199,32 @@ class ModelRequestGuard:
                     "remaining_model_calls": self.snapshot["providers"]["openrouter"]["remaining"]}
         return self.denial is None
 
+    def record_gateway_refusal(self):
+        """The gateway refused a research model call for budget: record that closure from a fresh quota snapshot.
+
+        The gateway holds a worst-case amount for each model turn, so at a small job cap it refuses research below
+        the local ceiling and no budget_paced record exists; the stop check then stays `continue` and the final review
+        cannot deliver an accepted company. Nothing is recorded during final review, at the hard cap, without a
+        numeric snapshot, or when research already has a closure. Returns whether a record was written."""
+        with self._lock:
+            if self.final_review or self.research_stop_event is not None or closure(self.run_file) is not None:
+                return False
+            snapshot, observed = _snapshot(), time.time()
+            cost = _numeric_source_cost(snapshot)
+            try:
+                remaining = snapshot["providers"]["openrouter"]["remaining"]
+            except (KeyError, TypeError):
+                return False
+            if (cost is None or type(remaining) is not int or remaining < 0
+                    or cost["settled_microusd"] + cost["success_unresolved_microusd"] >= cost["admission_cap_microusd"]):
+                return False
+            event = {"cause": research_stop.GATEWAY_REFUSAL, "observed_at": observed, "denied_at": time.time(),
+                     "published_count": published_count(self.run_file), "cost": cost,
+                     "remaining_model_calls": remaining}
+            research_stop.write(self.run_file, event)
+            self.research_stop_event = event
+            return True
+
     def close_research(self):
         with self._lock:
             if self.research_stop_event is not None and closure(self.run_file) is None:
