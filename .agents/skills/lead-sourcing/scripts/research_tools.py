@@ -1,6 +1,7 @@
 
 import copy
 import hashlib
+import itertools
 from datetime import datetime, timezone
 from difflib import get_close_matches
 import json
@@ -252,7 +253,7 @@ CHECK = obj({"target": STRING, "purpose": STRING, "phase": {"enum": ["account_di
     "inputs_json": {**STRING, "description": "The same native inputs as JSON text of one object, with inputs {}. Send them as fields of inputs or here."},
     "approach": STRING,
     "status_read": {"type": "boolean"}}, ("target", "purpose", "inputs"))
-COMPANY = obj({"target": STRING, "decision": {"enum": ["hold_account", "reject", "accept"],
+COMPANY = obj({"target": {**STRING, "description": "The target mcp__tyche__tyche_claim returned for this company (normally its domain)."}, "decision": {"enum": ["hold_account", "reject", "accept"],
         "description": "hold_account: a required fact is unknown; reject: an evidenced required mismatch or an exclusion; accept: every required criterion is supported."},
     "reason": STRING, "company": {**OBJECT, "properties": {
         "ref": {**REFERENCE, "description": "Saved harvestapi_get_company result for this company. Omit fields the selected receipt supplies (canonical_name, domain, website, linkedin_url, employee_range, employee_range_evidence and any captured HQ); code reuses them. Supply only reviewed additions such as industry, sub_industry and description, or HQ fields missing from the receipt. Conflicting supplied values are refused."},
@@ -362,7 +363,7 @@ TOOLS = {
               "scrapingdog_usd_per_credit": {"type": "number", "exclusiveMinimum": 0}}, ("request",))),
     "tyche_lookup": ("Parallel workers submit up to three account_verification checks, all for their current company; single-worker mode may batch up to three independent company checks. Broad discovery waits until the current company is accepted, rejected, or explicitly held. Run discovery pilots singly. Choose the target, tool and native inputs; supply phase account_discovery or account_verification. Tools that find, verify or return people, email or phone are refused before any call; that work belongs to the contact stage (DEMOS). Schemas, spending checks, receipts and IDs are managed here. operationally_blocked means save remaining judgments and report the blocker; more discovery cannot repair it. Use mcp__tyche__tyche_inspect(query=...) to find a capability. Never retry an uncertain paid call; mcp__tyche__tyche_inspect(recover=reference) records its saved response without dispatch. Billing without a documented ceiling pauses paid research until reconciled.",
         obj({"checks": {"type": "array", "items": CHECK, "minItems": 1, "maxItems": 3}}, ("checks",))),
-    "tyche_review": ("Save judgments and changed fields only. Qualification checks merge by criterion_id with saved checks. If an accept fails qualification validation, its company judgment is not saved unless the refusal says the company was held with its checks: fix all reported gaps and include the unsaved check changes in one corrected accept. Use hold_account to save incomplete checks before accepting. Parallel workers submit one current company per review. Decisions: hold_account (a required fact is unknown; name the gap and the next source), reject (an evidenced required mismatch or an exclusion), accept (identity, every required filter, size and attribute, and the required signal coverage are supported by captured sources). Accept as soon as the saved evidence answers the request: no further research or narrative is required, and fit alone never satisfies a required signal. Optional extra facts belong in supporting_findings; requested criteria stay in qualification_checks. Accepting returns its evidence packet; review it and call mcp__tyche__tyche_review with review_ref and review_findings to confirm it. Confirmation automatically saves leads.json before another lookup; a changed confirmed company requires review again. Identity: save company.canonical_name, domain and website from the sources, or select company.ref from a saved domain-matched LinkedIn company getter (a unique one is reused automatically); with that ref, omit receipt-owned names, URLs, employee range and their evidence; code supplies them. Fetch that LinkedIn company record with harvestapi_get_company right after claiming (mcp__tyche__tyche_claim returns the check: its company_url, else a search by name) and select it as company.ref when its website is the company's domain; its reply compares the band and headquarters with the request. When that record's website is another domain or missing, or the company's own captured pages name another LinkedIn page, fetch once more with the LinkedIn company page a saved own page links; never more than these two calls, never retried, and a failure, timeout or another company's record never holds the company. Code also saves company.linkedin_url when the company's own captured pages link one LinkedIn company page; never supply linkedin_url_evidence. Company HQ comes from the getter when it identifies headquarters; otherwise save company.hq_state/hq_country only from another saved headquarters source, never a press dateline. Company example: {ref, industry, sub_industry, description}. Each qualification check selects its criterion_id from mcp__tyche__tyche_inspect(field='requirements') and states status and claim, the reason for that status; code saves the criterion label, importance and signal kind. Company size is a reviewed check: quote the passage that states whose workforce the figure counts. A network, franchise, cooperative or group count never decides the target's size, and a head office or department count never decides the size of a company that also employs store staff; the correctly identified company's own size band supports range fit only when the whole band lies inside the requested bounds, is current and applicable, and no saved evidence conflicts; it is not an exact headcount. An overlapping band, an ambiguous entity, or conflicting or stale evidence stays unknown; a figure from before this entity's restart, bankruptcy, merger, acquisition by another company or major downsizing that saved evidence mentions is historical, and a LinkedIn band has no as-of date, so after this entity's restart, bankruptcy or major downsizing size stays unknown unless a dated figure from after it agrees; a network brand's LinkedIn band usually counts the whole network, not its central, a stated central headcount decides it, and LinkedIn evidence alone never fails size. The LinkedIn record's band decides size only when the size check cites it; a band that disagrees with a quoted current figure for this company's own workforce does not by itself make size unknown. " + SIZE_RANGE_AGREEMENT + "When the correct entity is a central company behind a network brand, capture the brand or central site's legal notice (mentions légales) or contact page with the identity checks; when it shows the central's own role address at a domain other than company.domain, save a supporting finding of kind context labelled 'Email domain', with the domain written plainly in claim, quoting the publisher line and the entity's role address; a missing notice does not hold the company; a brand relationship alone does not prove an email domain, and never quote a person's name or address, or cite a page whose link names a person (an interview, testimonial or profile page). For web qualifications use a page captured by mcp__tyche__tyche_lookup (ScrapingDog scrape or a Deepline page reader); web observations are discovery notes, not qualifying evidence. Keep source wording in evidence and concise factual activity, with its status (announced, planned, completed, current), in claim. The initial signal (signal_evidence) and the workbook are derived from these checks. Evidence reuses the saved URL and source date with {ref}; quote the supporting passage in text, at most 1,000 characters copied exactly as captured (a structured record keeps its saved text). For each dated signal also supply event_date from the source, preserving month/year precision. Keep source date unchanged. For URL-free Aviato funding attributes, keep the saved date/text and explain the stage judgment in claim; filters and signals still need URLs. Never infer a rejection from missing evidence. Include observed web results as web:<observation index>:<result index>; indexes span the whole call, not each company. Selecting a successful single-result company getter or opened page closes that lookup. Review other sources and pagination explicitly with sources; group lookups with the same decision using refs.",
+    "tyche_review": ("Save judgments and changed fields only. Qualification checks merge by criterion_id with saved checks. If an accept fails qualification validation, its company judgment is not saved unless the refusal says the company was held with its checks: fix all reported gaps and include the unsaved check changes in one corrected accept. Use hold_account to save incomplete checks before accepting. Parallel workers submit one current company per review. Decisions: hold_account (a required fact is unknown; name the gap and the next source), reject (an evidenced required mismatch or an exclusion), accept (identity, every required filter, size and attribute, and the required signal coverage are supported by captured sources). Accept as soon as the saved evidence answers the request: no further research or narrative is required, and fit alone never satisfies a required signal. Optional extra facts belong in supporting_findings; requested criteria stay in qualification_checks. Accepting returns its evidence packet; review it and call mcp__tyche__tyche_review with review_ref and review_findings to confirm it. Confirmation automatically saves leads.json before another lookup; a changed confirmed company requires review again. Identity: save company.canonical_name, domain and website from the sources, or select company.ref from a saved domain-matched LinkedIn company getter (a unique one is reused automatically); with that ref, omit receipt-owned names, URLs, employee range and their evidence; code supplies them. Fetch that LinkedIn company record with harvestapi_get_company right after claiming (mcp__tyche__tyche_claim returns the check: its company_url, else a search by name) and select it as company.ref when its website is the company's domain; its reply compares the band and headquarters with the request. When that record's website is another domain or missing, or the company's own captured pages name another LinkedIn page, fetch once more with the LinkedIn company page a saved own page links; never more than these two calls, never retried, and a failure, timeout or another company's record never holds the company. Code also saves company.linkedin_url when the company's own captured pages link one LinkedIn company page; never supply linkedin_url_evidence. Company HQ comes from the getter when it identifies headquarters; otherwise save company.hq_state/hq_country only from another saved headquarters source, never a press dateline. Company example: {ref, industry, sub_industry, description}. Each companies entry: {target, decision, reason, company, qualification_checks: [{criterion_id, status, claim, evidence: [{ref, text}]}], account_fit: {ref, text}}, where target is the target mcp__tyche__tyche_claim returned (normally the domain); send companies as an array, never as a JSON string. Each qualification check selects its criterion_id from mcp__tyche__tyche_inspect(field='requirements') and states status and claim, the reason for that status; code saves the criterion label, importance and signal kind. Company size is a reviewed check: quote the passage that states whose workforce the figure counts. A network, franchise, cooperative or group count never decides the target's size, and a head office or department count never decides the size of a company that also employs store staff; the correctly identified company's own size band supports range fit only when the whole band lies inside the requested bounds, is current and applicable, and no saved evidence conflicts; it is not an exact headcount. An overlapping band, an ambiguous entity, or conflicting or stale evidence stays unknown; a figure from before this entity's restart, bankruptcy, merger, acquisition by another company or major downsizing that saved evidence mentions is historical, and a LinkedIn band has no as-of date, so after this entity's restart, bankruptcy or major downsizing size stays unknown unless a dated figure from after it agrees; a network brand's LinkedIn band usually counts the whole network, not its central, a stated central headcount decides it, and LinkedIn evidence alone never fails size. The LinkedIn record's band decides size only when the size check cites it; a band that disagrees with a quoted current figure for this company's own workforce does not by itself make size unknown. " + SIZE_RANGE_AGREEMENT + "When the correct entity is a central company behind a network brand, capture the brand or central site's legal notice (mentions légales) or contact page with the identity checks; when it shows the central's own role address at a domain other than company.domain, save a supporting finding of kind context labelled 'Email domain', with the domain written plainly in claim, quoting the publisher line and the entity's role address; a missing notice does not hold the company; a brand relationship alone does not prove an email domain, and never quote a person's name or address, or cite a page whose link names a person (an interview, testimonial or profile page). For web qualifications use a page captured by mcp__tyche__tyche_lookup (ScrapingDog scrape or a Deepline page reader); web observations are discovery notes, not qualifying evidence. Keep source wording in evidence and concise factual activity, with its status (announced, planned, completed, current), in claim. Code derives the initial signal and the workbook from these checks; never send them. Evidence reuses the saved URL and source date with {ref}; quote the supporting passage in text, at most 1,000 characters copied exactly as captured (a structured record keeps its saved text). For each dated signal also supply event_date from the source, preserving month/year precision. Keep source date unchanged. For URL-free Aviato funding attributes, keep the saved date/text and explain the stage judgment in claim; filters and signals still need URLs. Never infer a rejection from missing evidence. Include observed web results as web:<observation index>:<result index>; indexes span the whole call, not each company. Selecting a successful single-result company getter or opened page closes that lookup. Review other sources and pagination explicitly with sources; group lookups with the same decision using refs.",
         obj({"companies": {"type": "array", "items": COMPANY}, "web": {"type": "array", "items": WEB},
              "sources": {"type": "array", "items": SOURCE}, "review_ref": STRING, "review_findings": REVIEW_FINDINGS})),
     "tyche_inspect": ("Read compact run/company state or saved results. query searches the free capability catalog; tool returns cached inputs/pricing. Describe only capabilities needed for the next step. Use ref=route with offset/limit to page saved results (at most 10 items per page; larger limits are clamped), or field to select a nested field from a result, tool, company or run. Fields are relative to the selected result: use markdown, not facts.markdown. limit counts list items, never text characters; selected source text returns up to 12,000 characters. For saved-text search use mcp__tyche__tyche_inspect(ref=returned_row_ref, field='html', term='pricing') without target; the row ref includes :index. A bare route ID can read the receipt, but cannot be searched with term. limit then counts excerpts, capped at three, with original offsets and next_offset for more. A missing term does not prove a fact false. Inspect surrounding saved context when qualification, status or entity scope is unclear. Use field=taxonomy for canonical industries or taxonomy.<industry> for its children, field=requirements for the saved criteria and their criterion_id, field=costs for saved costs, field=pending_sources to page open saved lookups (including discovery), or target plus field=evidence_review for claims beside saved source excerpts. Other target fields first select inspection metadata, then saved row fields, then properties of that same row's company object; explicit nested paths remain valid. recover records an unrecorded saved response without dispatch; it does not settle unknown billing. Full receipts remain on disk.",
@@ -431,45 +432,89 @@ def native_tool_card(server=TOOL_SERVER, *, code_mode=True):
             "select one tool's entry there when you need its rules.")
 
 
+SCHEMA_ERROR_LIMIT = 6
+FIRST_SENTENCE = re.compile(r"(?<=\.)\s")
+
+
 def validate(value, schema, path="input", root=None):
+    """Refuse a value that does not meet its schema, naming every problem found (up to SCHEMA_ERROR_LIMIT).
+
+    Round O (Dec 10, job 70552f64): its reviews learned one schema gap per refused call (a misplaced target, then a
+    missing one, then account_fit's form, then an unknown field and then two more), and each retry resent the whole
+    company. One refusal that lists every gap lets a single corrected call fix them all.
+    """
+    errors = []
+    for error in schema_errors(value, schema, path, root):
+        errors.append(error)
+        if len(errors) > SCHEMA_ERROR_LIMIT:
+            break
+    if len(errors) == 1:
+        raise ValueError(errors[0])
+    if errors:
+        shown = errors[:SCHEMA_ERROR_LIMIT]
+        raise ValueError(f"{len(shown)}{'+' if len(errors) > len(shown) else ''} problems; fix all of them in one call: "
+                         + " ".join(f"({index}) {error}" for index, error in enumerate(shown, 1)))
+
+
+def schema_errors(value, schema, path="input", root=None, explained=None):
     root = schema if root is None else root
+    explained = set() if explained is None else explained  # fields whose meaning this refusal already gave
     kinds = {"object": isinstance(value, dict), "array": isinstance(value, list),
              "string": isinstance(value, str), "integer": type(value) is int,
              "number": type(value) in (int, float), "boolean": type(value) is bool}
     if schema.get("type") in kinds and not kinds[schema["type"]]:
-        raise ValueError(f"{path} requires {schema['type']}")
+        yield f"{path} requires {schema['type']}"
+        return
     if "enum" in schema and value not in schema["enum"]:
-        raise ValueError(f"{path} must be one of {schema['enum']}")
+        yield f"{path} must be one of {schema['enum']}"
+        return
     if isinstance(value, dict):
         fields = schema.get("properties", {})
         if schema.get("additionalProperties") is False:
             unknown = sorted(value.keys() - fields.keys())
             if unknown:
                 locations = ["input." + k for k in unknown if path != "input" and k in root.get("properties", {})]
-                nested = [f"{path}.{parent}.{key}" for key in unknown for parent, child in fields.items()
-                          if key in child.get("properties", {})]
-                raise ValueError(f"{path} has unknown fields: {unknown}; allowed fields: {sorted(fields)}."
-                                 + (f" Top-level fields belong at: {locations}." if locations else "")
-                                 + (f" Nested fields belong at: {nested}." if nested else ""))
-        missing = set(schema.get("required", [])) - value.keys()
+                # A field of an array's items belongs in each item: input.companies[].target, not input.target.
+                nested = [f"{path}.{parent}{'[]' if 'items' in child else ''}.{key}" for key in unknown
+                          for parent, child in fields.items()
+                          if key in (child.get("properties") or child.get("items", {}).get("properties") or {})]
+                yield (f"{path} has unknown fields: {unknown}; allowed fields: {sorted(fields)}."
+                       + (f" Top-level fields belong at: {locations}." if locations else "")
+                       + (f" Nested fields belong at: {nested}." if nested else ""))
+        missing = sorted(set(schema.get("required", [])) - value.keys())
         if missing:
-            raise ValueError(f"{path} missing fields: {', '.join(sorted(missing))}")
-        for key in fields.keys() & value.keys():
-            validate(value[key], fields[key], path + "." + key, root)
+            notes = []
+            for key in missing:
+                field = fields.get(key)
+                if not isinstance(field, dict) or id(field) in explained:
+                    continue
+                explained.add(id(field))  # the same schema field is explained once per refusal
+                if "enum" in field:
+                    notes.append(f"{key}: one of {field['enum']}")
+                elif isinstance(field.get("description"), str):
+                    notes.append(f"{key}: {FIRST_SENTENCE.split(field['description'], 1)[0].rstrip('.')[:200]}")
+            yield f"{path} missing fields: {', '.join(missing)}" + "".join(f". {note}" for note in notes)
+        for key in value:
+            if key in fields:
+                yield from schema_errors(value[key], fields[key], path + "." + key, root, explained)
     if isinstance(value, list):
         if len(value) < schema.get("minItems", 0) or len(value) > schema.get("maxItems", float("inf")):
-            raise ValueError(f"{path} has {len(value)} items; allowed count: {schema.get('minItems', 0)}–{schema.get('maxItems', 'unbounded')}")
+            yield f"{path} has {len(value)} items; allowed count: {schema.get('minItems', 0)}–{schema.get('maxItems', 'unbounded')}"
         for index, item in enumerate(value):
-            validate(item, schema.get("items", {}), f"{path}[{index}]", root)
+            yield from schema_errors(item, schema.get("items", {}), f"{path}[{index}]", root, explained)
     if isinstance(value, str) and len(value.strip()) < schema.get("minLength", 0):
-        raise ValueError(f"{path} must not be empty")
+        yield f"{path} must not be empty"
     if type(value) in (int, float):
-        number = budget.amount(value, path)
+        try:
+            number = budget.amount(value, path)
+        except ValueError as exc:
+            yield str(exc)
+            return
         if number < schema.get("minimum", 0) or "exclusiveMinimum" in schema and number <= schema["exclusiveMinimum"]:
-            raise ValueError(f"{path} is below its minimum")
+            yield f"{path} is below its minimum"
         if "maximum" in schema and number > schema["maximum"]:
             hint = f". {schema['description']}" if schema.get("description") else ""
-            raise ValueError(f"{path} exceeds its maximum of {schema['maximum']}{hint}")
+            yield f"{path} exceeds its maximum of {schema['maximum']}{hint}"
 
 
 def refuse_long_quote(text, label):
@@ -509,6 +554,52 @@ def unterminated_outer(text, constant):
         return None
 
 
+def surplus_closers(text, constant):
+    """Decode a JSON string whose only fault is extra closing brackets after its complete outer value.
+
+    Round O (Dec 10, job 70552f64): 2 of its 5 unparseable tyche_review strings were a complete companies array
+    followed by a stray "}]". Only closers may follow. Extra closers can also mean a bracket closed early (one of the
+    two moved a supporting finding out into a second company), so the caller keeps the value only if it meets the schema.
+    """
+    body = text.strip()
+    try:
+        value, end = json.JSONDecoder(parse_constant=constant).raw_decode(body)
+    except (ValueError, RecursionError):
+        return None
+    rest = body[end:]
+    return value if rest.strip() and not rest.strip(" \t\r\n]}") else None
+
+
+def text_value_before(text, position):
+    """(start, content) of the last JSON text value that closes before position, or None."""
+    last, start, escaped = None, None, False
+    for index, char in enumerate(text[:position]):
+        if start is None:
+            if char == '"':
+                start = index
+        elif escaped:
+            escaped = False
+        elif char == "\\":
+            escaped = True
+        elif char == '"':
+            last, start = (start, text[start + 1:index]), None
+    return last
+
+
+def delimiter_hint(text, position):
+    """Name the text value that broke the structure. Round O: three reviews ended a ref without its closing quote
+    ("lookup-...}}], "), and a hint to escape quotes sent the model looking for a quote that was not there."""
+    found = text_value_before(text, position)
+    if not found:
+        return ""
+    start, content = found
+    if re.search(r"[\]}]\s*,?\s*$", content):
+        return (f" The text value that starts at character {start} ({content[:48]!r}) runs on into brackets: it is "
+                "missing its closing quote.")
+    return (f" The text value before this point ends {content[-48:]!r}. A double quote inside a text value must be "
+            "escaped.")
+
+
 def tolerant_arguments(name, arguments):
     if not isinstance(arguments, dict):
         return arguments
@@ -528,10 +619,18 @@ def tolerant_arguments(name, arguments):
                 continue
             kind = TOOLS[name][1]["properties"][key]["type"]
             at_end = exc.pos >= len(text.rstrip())
-            decoded = unterminated_outer(text, constant) if at_end else None
+            decoded = (unterminated_outer(text, constant) if at_end else
+                       surplus_closers(text, constant) if exc.msg == "Extra data" else None)
+            early = None
+            if exc.msg == "Extra data" and isinstance(decoded, kinds[kind]):
+                early = "; ".join(itertools.islice(
+                    schema_errors(decoded, TOOLS[name][1]["properties"][key], f"input.{key}"), 3)) or None
+                decoded = None if early else decoded
             if not isinstance(decoded, kinds[kind]):
                 hint = (" The string ends before all of its brackets are closed." if at_end else
-                        " A double quote inside a text value must be escaped."
+                        f" Its value is complete at character {exc.pos} and extra closing brackets follow, so a bracket "
+                        f"earlier in the string closed too soon; read that way, {early}." if early else
+                        delimiter_hint(text, exc.pos)
                         if exc.msg.startswith(("Expecting ',' delimiter", "Expecting ':' delimiter")) else "")
                 raise ValueError(f"input.{key} must be the {kind} itself, not a string. This string is not valid JSON "
                                  f"either ({exc.msg} at character {exc.pos}, near "

@@ -245,6 +245,7 @@ def _repaired_form(name, arguments):
 
 
 def _evidence_items(companies):
+    """(label, evidence) for each evidence item: the check's criterion_id, account_fit or supporting_findings[i]."""
     for item in companies if isinstance(companies, (list, tuple)) else []:
         if not isinstance(item, dict):
             continue
@@ -252,12 +253,56 @@ def _evidence_items(companies):
                 if isinstance(item.get("company"), dict) else None]
         for value in fits:
             if isinstance(value, dict):
-                yield value
+                yield "account_fit", value
         for field in ("qualification_checks", "supporting_findings"):
-            for check in item.get(field) or []:
+            for index, check in enumerate(item.get(field) or []):
+                label = (check.get("criterion_id") if field == "qualification_checks" and isinstance(check, dict)
+                         and isinstance(check.get("criterion_id"), str) else f"{field}[{index}]")
                 for evidence in (check.get("evidence") or []) if isinstance(check, dict) else []:
                     if isinstance(evidence, dict):
-                        yield evidence
+                        yield label, evidence
+
+
+def _quote_difference(quote, page):
+    """Where an attempted quote departs from the captured page, compared as the verifier compares them (quote_form).
+
+    Round O (Dec 10, job 70552f64): 7 of the 9 quotes its reviews had refused were near copies: a period added where
+    a heading meets its paragraph, typographic quotes around a word changed or dropped, a comma turned into a sentence
+    end. The closest window alone did not show which characters differed, so the same edits came back. This names
+    them; the exact-quote rule is unchanged.
+    """
+    quote, page = quote_form(quote), quote_form(page)
+    low, high = 0, len(quote)
+    while low < high:  # the longest start of the quote that the page contains
+        middle = (low + high + 1) // 2
+        low, high = (middle, high) if quote[:middle] in page else (low, middle - 1)
+    if low < 12 or low == len(quote):
+        return ""
+    at = page.find(quote[:low]) + low
+    rest, window = quote[low:], page[at:at + len(quote) - low + 120]
+    low_tail, high_tail = 0, len(rest)
+    while low_tail < high_tail:  # the longest end of the quote that resumes on the page soon after
+        middle = (low_tail + high_tail + 1) // 2
+        low_tail, high_tail = (middle, high_tail) if rest[-middle:] in window else (low_tail, middle - 1)
+    lead = json.dumps(quote[max(0, low - 32):low], ensure_ascii=False)
+    if low_tail >= 6:
+        # Line the end up where the two texts differ least, so repeated page text cannot pull it to a later copy.
+        _, size = min((len(rest) - size + window.find(rest[-size:]), -size) for size in range(6, low_tail + 1))
+        size = -size
+        added, missing = rest[:len(rest) - size], window[:window.find(rest[-size:])]
+        if len(added) <= 80 and len(missing) <= 80 and 2 * (low + size) >= len(quote) and low + size >= 24:
+            if not missing:
+                return f"after {lead} your quote adds {json.dumps(added, ensure_ascii=False)}, which the page does not have"
+            if not added:
+                return f"after {lead} the page has {json.dumps(missing, ensure_ascii=False)}, which your quote leaves out"
+            return (f"after {lead} your quote has {json.dumps(added, ensure_ascii=False)} where the page has "
+                    f"{json.dumps(missing, ensure_ascii=False)}")
+    if low < 40 and 2 * low < len(quote):
+        return ""  # a short shared opening is no anchor; the closest window serves better
+    if at >= len(page):
+        return f"after {lead} your quote continues {json.dumps(rest[:40], ensure_ascii=False)} but the page ends there"
+    return (f"after {lead} your quote continues {json.dumps(rest[:40], ensure_ascii=False)} but the page continues "
+            f"{json.dumps(page[at:at + 40], ensure_ascii=False)}")
 
 
 def _nearest_window(quote, page, width=1040):
@@ -851,11 +896,11 @@ class ArenaResearchTools(ResearchTools):
         routes = list(dict.fromkeys(_QUOTE_REFUSAL.findall(message)))
         if name != "tyche_review" or not routes or not isinstance(arguments, dict):
             return exc
-        hints = []
-        for evidence in _evidence_items(arguments.get("companies")):
+        differences, hints = [], []
+        for label, evidence in _evidence_items(arguments.get("companies")):
             ref = str(evidence.get("ref") or "")
             quote = str(evidence.get("text") or evidence.get("evidence_text") or "")
-            if ref.split(":")[0] not in routes or not quote or len(hints) >= 3:
+            if ref.split(":")[0] not in routes or not quote or len(differences) + len(hints) >= 8:
                 continue
             try:
                 row = self._resolve(ref)[0]
@@ -864,13 +909,20 @@ class ArenaResearchTools(ResearchTools):
             page = str(row.get("evidence_text") or row.get("text") or "")
             if quote_form(quote) in quote_form(page):
                 continue  # this quote is found; another one was refused
-            window = _nearest_window(quote, page)
+            difference = _quote_difference(quote, page)
+            if difference:
+                differences.append(f"{label} ({ref}): {difference}")
+                continue
+            window = _nearest_window(quote, page) if len(hints) < 3 else ""
             if window:
                 hints.append(ref + ": " + json.dumps(window, ensure_ascii=False))
-        if not hints:
+        if not differences and not hints:
             return exc
-        return ValueError(message + " Closest captured text (copy only a part that states the claim, exactly as "
-                          "shown; if no part does, keep that check unknown): " + "; ".join(hints))
+        return ValueError(message + (" Where each quote differs from the captured page (change only these characters "
+                                     "and keep the page's wording, punctuation and quote marks): " + "; ".join(differences)
+                                     + "." if differences else "")
+                          + (" Closest captured text (copy only a part that states the claim, exactly as shown; if no "
+                             "part does, keep that check unknown): " + "; ".join(hints) if hints else ""))
 
     def _one_row_ref(self, name, arguments):
         """A literal term search needs one result row: a bare ref to a route that saved exactly one row gains ':0'."""
