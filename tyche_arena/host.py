@@ -64,6 +64,14 @@ CODEX_ERROR_LINE = re.compile(rb"^(?:\[[^\]\n]*\]\s*)?ERROR:[^\n]*", re.MULTILIN
 # call_refused, miner_credentials_unavailable).
 MODEL_BUDGET_REFUSAL = re.compile(rb"\b(?:unexpected status|last status:?)\s*402\b"
                                   rb"|\b(?:budget_exhausted|budget_refused|call_refused|miner_credentials_unavailable)\b")
+# Of those refusals, only these 402 bodies say the run's own budget cannot cover the next turn (Codex prints the body:
+# "unexpected status 402 Payment Required: {"error":{"code":"budget_exhausted"}}"). A credential, funding or
+# authorization refusal (call_refused, miner_credentials_unavailable, or a 402 without this body) still stops the
+# session, but never closes research for delivery.
+RUN_BUDGET_REFUSAL = re.compile(rb'"code"\s*:\s*"(?:budget_exhausted|budget_refused)"')
+# Hosts of filings and registries about a company rather than the company's own site. They add evidence, not a
+# company, when counting how many companies the approved public pages can support.
+FILING_HOSTS = ("sec.gov",)
 # Codex could not start or call the TYCHE server ("unsupported call" is its reply to a tool name it does not offer).
 MCP_TOOL_FAILURE = re.compile(rb"MCP client for `?tyche`? failed|MCP server `?tyche`?[^\n]{0,80}(?:failed|timed out)"
                               rb"|required MCP servers? failed|unsupported call: (?:mcp__tyche__)?tyche_\w+")
@@ -73,6 +81,14 @@ def codex_error_line(ending):
     """The last ERROR line Codex printed in this output tail, or b""."""
     lines = CODEX_ERROR_LINE.findall(ending)
     return lines[-1] if lines else b""
+
+
+def refusal_flags(returncode, ending):
+    """model_budget_refused: the gateway refused this session's model call (never retried).
+    run_budget_refused: that refusal said the run's own budget cannot cover the turn (research may close for delivery)."""
+    line = codex_error_line(ending) if returncode else b""
+    return {"model_budget_refused": MODEL_BUDGET_REFUSAL.search(line) is not None,
+            "run_budget_refused": RUN_BUDGET_REFUSAL.search(line) is not None}
 RESEARCH_WORKERS = 2
 WORKER_LANE_FILE = "worker-{}-lane.txt"
 REVIEW_PACKET_COMPANIES = 1
@@ -412,8 +428,7 @@ def _codex_once(runtime, environment, run_dir, prompt, remaining, receipt):
             ending = output.read()
             receipt.update(model_unavailable=bool(process.returncode) and any(
                 marker in ending for marker in MODEL_UNAVAILABLE_TURN),
-                model_budget_refused=bool(process.returncode)
-                and MODEL_BUDGET_REFUSAL.search(codex_error_line(ending)) is not None,
+                **refusal_flags(process.returncode, ending),
                 tools_failed=bool(process.returncode) and MCP_TOOL_FAILURE.search(ending) is not None)
             output.seek(0)
             try:
@@ -727,7 +742,7 @@ class ArenaHost:
             receipt.update(finished_at=time.time(), process_group_id=None)
             save()
             if (not terminal and execution.get("failure_kind") == "model_budget_refused"
-                    and isinstance(self.guard, pacing.ModelRequestGuard)):
+                    and receipt.get("run_budget_refused") and isinstance(self.guard, pacing.ModelRequestGuard)):
                 # The gateway's per-turn hold, not the local ceiling, ended research: close it so the final review can
                 # deliver what the saved evidence supports. A record that cannot be written changes nothing else.
                 try:
@@ -908,6 +923,21 @@ class _Receipt:
         self.save()
 
 
+def approved_company_count(requests):
+    """How many companies the approved public pages can support: their distinct site domains (www.upstart.com and
+    ir.upstart.com are one), not counting filing hosts. At least 1, since a filing page may still support one."""
+    domains = set()
+    for item in requests:
+        host = (urlsplit(item["payload"]["url"]).hostname or "").lower().rstrip(".")
+        if not host or any(host == filing or host.endswith("." + filing) for filing in FILING_HOSTS):
+            continue
+        labels = host.split(".")
+        # A two-letter country ending under a short second level (example.co.uk) keeps three labels.
+        keep = 3 if len(labels) >= 3 and len(labels[-1]) == 2 and len(labels[-2]) <= 3 else 2
+        domains.add(".".join(labels[-keep:]))
+    return max(1, len(domains))
+
+
 def run(icp, *, assigned_model=None, public_company_requests=None):
     if public_company_requests is not None:
         public_company_requests = public_company_sources(public_company_requests)
@@ -915,6 +945,10 @@ def run(icp, *, assigned_model=None, public_company_requests=None):
     limit = int(os.environ.get("LAB_ARENA_COMPANY_LIMIT") or icp.get("max_companies") or 5)
     if not 1 <= limit <= 5:
         raise ValueError("LAB_ARENA_COMPANY_LIMIT must be 1 through 5")
+    if public_company_requests is not None:
+        # Round L (job 7125d5e2): 5 targets with one company's approved pages; research chased 4 unreachable
+        # companies until the budget ran out. Only the approved pages can be researched here.
+        limit = min(limit, approved_company_count(public_company_requests))
     wall_clock = int(os.environ.get("LAB_ARENA_WALL_CLOCK_SECONDS") or DEFAULT_WALL_CLOCK_SECONDS)
     started = time.monotonic()
     response_deadline = started + wall_clock - EXIT_MARGIN_SECONDS

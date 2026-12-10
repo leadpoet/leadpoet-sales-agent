@@ -26,6 +26,15 @@ def snapshot(spent, *, cap=CAP, remaining=40):
             "providers": {"openrouter": {"remaining": remaining}}}
 
 
+BUDGET_LINE = b'ERROR: unexpected status 402 Payment Required: {"error":{"code":"budget_exhausted"}}\n'
+NOT_BUDGET_LINES = (
+    b'ERROR: unexpected status 402 Payment Required: {"error":{"code":"call_refused"}}\n',
+    b'ERROR: unexpected status 402 Payment Required: {"error":{"code":"miner_credentials_unavailable"}}\n',
+    b"ERROR: unexpected status 402 Payment Required\n",
+    b"[2026-12-10T00:00:00] ERROR: exceeded retry limit, last status: 402 Payment Required\n",
+)
+
+
 class GatewayRefusalClosureTests(SavedRunCase):
     approved = APPROVED_FILING + [UNCAPTURED]
 
@@ -41,8 +50,8 @@ class GatewayRefusalClosureTests(SavedRunCase):
             launched.append((environment["TYCHE_FINALIZATION_ONLY"], prompt))
             turns, code, refused = sessions.pop(0)
             results.append(turns(environment))
-            if refused:
-                receipt.update(model_budget_refused=True)  # Codex printed "unexpected status 402"
+            if refused:  # the Codex error line for a gateway refusal (True: the run's own budget)
+                receipt.update(**host.refusal_flags(code, BUDGET_LINE if refused is True else refused))
             return code
 
         with mock.patch.object(host, "_codex_once", side_effect=codex), \
@@ -84,6 +93,38 @@ class GatewayRefusalClosureTests(SavedRunCase):
         # Research model calls stay refused once closed; final review calls do not.
         self.assertEqual(pacing.refusal(self.run_file, snapshot={}), "model_budget_refused")
         self.assertIsNone(pacing.refusal(self.run_file, snapshot={}, final_review=True))
+
+    def test_a_refusal_that_is_not_the_run_budget_never_closes_research(self):
+        """A credential, funding or authorization 402, or one without a budget body, stops the session but leaves the
+        run blocked: no closure, no delivery packet, even with room left in the snapshot."""
+        def finish_only(environment):
+            result = self.tools(environment).call("tyche_finish", {})
+            self.assertEqual((result["status"], result.get("review_ref")), ("needs_research", None))
+            return result
+
+        for line in NOT_BUDGET_LINES:
+            with self.subTest(line=line):
+                self.setUp()
+                code, launched, _, _ = self.supervise(
+                    [(self.accepted_with_one_page_uncaptured, 1, line), (finish_only, 1, line)],
+                    quota=lambda: snapshot(159981))
+                self.assertEqual((code, [phase for phase, _ in launched]), (1, ["0", "1"]))
+                self.assertFalse((self.run_dir / arena_research_stop.FILE).exists())
+                status = json.loads((self.run_dir / "worker-status.json").read_text())
+                self.assertEqual((status["delivery_allowed"], status["reason"]), (False, "model_budget_refused"))
+                # The final review never validates, so the subnet's completion check (one exit whose final review
+                # is validated) cannot count this run as complete.
+                self.assertNotEqual(host.final_review_status(self.run_file)["status"], "validated")
+
+    def test_refusal_flags_read_only_the_codex_error_line(self):
+        self.assertEqual(host.refusal_flags(1, b"tool said budget_exhausted\n" + BUDGET_LINE),
+                         {"model_budget_refused": True, "run_budget_refused": True})
+        for line in NOT_BUDGET_LINES:
+            self.assertEqual(host.refusal_flags(1, line), {"model_budget_refused": True, "run_budget_refused": False})
+        # A page or model message naming the code is not a refusal; nor is a clean exit.
+        self.assertEqual(host.refusal_flags(1, b'page text {"code":"budget_exhausted"}\nERROR: stream closed\n'),
+                         {"model_budget_refused": False, "run_budget_refused": False})
+        self.assertEqual(host.refusal_flags(0, BUDGET_LINE), {"model_budget_refused": False, "run_budget_refused": False})
 
     def test_without_a_quota_snapshot_nothing_changes(self):
         """No snapshot, no record: the run keeps the old outcome (no packet, blocked after the final review)."""
@@ -134,3 +175,29 @@ class GatewayRefusalClosureTests(SavedRunCase):
             self.assertTrue(guard.record_gateway_refusal())
             self.assertFalse(guard.record_gateway_refusal())  # written once
         self.assertEqual(pacing.closure(self.run_file)["cause"], "model_budget_refused")
+
+
+class ReachableTargetTests(SavedRunCase):
+    def test_the_target_counts_companies_the_approved_pages_can_support(self):
+        upstart = [source(u) for u in ("https://www.upstart.com/our-story", "https://www.upstart.com/",
+                                       "https://ir.upstart.com/news-releases/news-release-details/usf",
+                                       "https://www.sec.gov/Archives/edgar/data/1647639/upst-20251231.htm",
+                                       "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1647639")]
+        self.assertEqual(host.approved_company_count(upstart), 1)  # round L: one company, not five
+        self.assertEqual(host.approved_company_count(upstart + [source("https://www.acme.co.uk/about")]), 2)
+        self.assertEqual(host.approved_company_count([source("https://www.sec.gov/Archives/edgar/x.htm")]), 1)
+
+    def test_a_public_company_run_targets_only_reachable_companies(self):
+        seen = {}
+
+        def prepare(run_dir, icp, limit, seconds, *, public_company):
+            seen.update(limit=limit, public_company=public_company)
+            raise RuntimeError("stop after the request")
+
+        with mock.patch.object(host, "prepare_request", side_effect=prepare), \
+                mock.patch.object(host, "require_lab", return_value=(None, None)), \
+                mock.patch.object(host, "public_company_sources", side_effect=lambda requests: requests):
+            for requests, expected in ((APPROVED_FILING, host.approved_company_count(APPROVED_FILING)), (None, 5)):
+                with self.assertRaisesRegex(RuntimeError, "stop after the request"):
+                    host.run({"max_companies": 5}, public_company_requests=requests)
+                self.assertEqual(seen, {"limit": min(5, expected), "public_company": requests is not None})
