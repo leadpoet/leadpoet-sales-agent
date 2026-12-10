@@ -490,6 +490,18 @@ def tolerant_arguments(name, arguments):
     for key in encoded:
         try:
             decoded = json.loads(arguments[key], parse_constant=constant)
+        except json.JSONDecodeError as exc:
+            # Round L (job 7125d5e2): six reviews sent companies as a JSON string with an unescaped quote inside a
+            # text value; "requires array" did not say why, so each time the next call sent a string again.
+            text = arguments[key]
+            if not text.strip():
+                continue
+            kind = TOOLS[name][1]["properties"][key]["type"]
+            quote = (" A double quote inside a text value must be escaped."
+                     if exc.msg.startswith(("Expecting ',' delimiter", "Expecting ':' delimiter")) else "")
+            raise ValueError(f"input.{key} must be the {kind} itself, not a string. This string is not valid JSON "
+                             f"either ({exc.msg} at character {exc.pos}, near {text[max(0, exc.pos - 40):exc.pos + 10]!r})."
+                             f"{quote} Pass the {kind} directly.") from None
         except (ValueError, RecursionError):
             continue
         if isinstance(decoded, kinds[TOOLS[name][1]["properties"][key]["type"]]):

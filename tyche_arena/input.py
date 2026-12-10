@@ -150,7 +150,7 @@ def request_text(icp, limit, *, public_company=False):
         raise ValueError("ICP must be an object")
     if not 1 <= limit <= 5:
         raise ValueError("company limit must be 1 through 5")
-    lines = [f"Find {limit} companies that match this ideal customer profile; {limit} is the target and an unfilled "
+    lines = [f"Find {limit} {'company' if limit == 1 else 'companies'} that match this ideal customer profile; {limit} is the target and an unfilled "
              "slot scores nothing. "
              f"Budget: USD {USD_PER_COMPANY:.2f} per requested company, USD {USD_PER_COMPANY * limit:.2f} total for this run. "
              + ("Use only the supplied public company pages to assess the criteria. " if public_company else
