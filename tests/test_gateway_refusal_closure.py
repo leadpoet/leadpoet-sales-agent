@@ -121,6 +121,10 @@ class GatewayRefusalClosureTests(SavedRunCase):
                          {"model_budget_refused": True, "run_budget_refused": True})
         for line in NOT_BUDGET_LINES:
             self.assertEqual(host.refusal_flags(1, line), {"model_budget_refused": True, "run_budget_refused": False})
+        # A budget code on a refusal that is not a 402 stops nothing and closes nothing.
+        self.assertEqual(host.refusal_flags(1, b'ERROR: unexpected status 429 Too Many Requests: '
+                                               b'{"error":{"code":"budget_exhausted"}}\n'),
+                         {"model_budget_refused": True, "run_budget_refused": False})
         # A page or model message naming the code is not a refusal; nor is a clean exit.
         self.assertEqual(host.refusal_flags(1, b'page text {"code":"budget_exhausted"}\nERROR: stream closed\n'),
                          {"model_budget_refused": False, "run_budget_refused": False})
@@ -185,7 +189,15 @@ class ReachableTargetTests(SavedRunCase):
                                        "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=1647639")]
         self.assertEqual(host.approved_company_count(upstart), 1)  # round L: one company, not five
         self.assertEqual(host.approved_company_count(upstart + [source("https://www.acme.co.uk/about")]), 2)
-        self.assertEqual(host.approved_company_count([source("https://www.sec.gov/Archives/edgar/x.htm")]), 1)
+        self.assertEqual(host.approved_company_count(upstart + [source("https://www.upstart.com./x")]), 1)
+        # Pages that cannot name their companies by host leave the count unknown (the target stays uncapped).
+        for pages in (["https://www.sec.gov/Archives/edgar/x.htm", "https://www.sec.gov/Archives/edgar/y.htm"],
+                      ["https://www.businesswire.com/news/home/1/en/a", "https://www.businesswire.com/news/home/2/en/b"],
+                      ["https://en.wikipedia.org/wiki/Upstart", "https://en.wikipedia.org/wiki/Affirm"],
+                      ["https://s27.q4cdn.com/a.html", "https://www.upstart.com/"],
+                      ["https://foo.github.io/", "https://bar.github.io/"]):
+            with self.subTest(pages=pages):
+                self.assertIsNone(host.approved_company_count([source(url) for url in pages]))
 
     def test_a_public_company_run_targets_only_reachable_companies(self):
         seen = {}
@@ -197,7 +209,7 @@ class ReachableTargetTests(SavedRunCase):
         with mock.patch.object(host, "prepare_request", side_effect=prepare), \
                 mock.patch.object(host, "require_lab", return_value=(None, None)), \
                 mock.patch.object(host, "public_company_sources", side_effect=lambda requests: requests):
-            for requests, expected in ((APPROVED_FILING, host.approved_company_count(APPROVED_FILING)), (None, 5)):
+            for requests, expected in ((APPROVED_FILING, 1), (None, 5)):
                 with self.assertRaisesRegex(RuntimeError, "stop after the request"):
                     host.run({"max_companies": 5}, public_company_requests=requests)
-                self.assertEqual(seen, {"limit": min(5, expected), "public_company": requests is not None})
+                self.assertEqual(seen, {"limit": expected, "public_company": requests is not None})

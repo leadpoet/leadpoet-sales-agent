@@ -68,10 +68,16 @@ MODEL_BUDGET_REFUSAL = re.compile(rb"\b(?:unexpected status|last status:?)\s*402
 # "unexpected status 402 Payment Required: {"error":{"code":"budget_exhausted"}}"). A credential, funding or
 # authorization refusal (call_refused, miner_credentials_unavailable, or a 402 without this body) still stops the
 # session, but never closes research for delivery.
-RUN_BUDGET_REFUSAL = re.compile(rb'"code"\s*:\s*"(?:budget_exhausted|budget_refused)"')
-# Hosts of filings and registries about a company rather than the company's own site. They add evidence, not a
-# company, when counting how many companies the approved public pages can support.
+RUN_BUDGET_REFUSAL = re.compile(rb'\b(?:unexpected status|last status:?)\s*402\b[^\n]*'
+                                rb'"code"\s*:\s*"(?:budget_exhausted|budget_refused)"')
+# Hosts of filings about a company rather than the company's own site. They add evidence, not a company, when
+# counting how many companies the approved public pages can support.
 FILING_HOSTS = ("sec.gov",)
+# Hosts that publish pages for many companies. A page there names no company by its host, so approved pages on one
+# of these leave the company count unknown and the target uncapped.
+SHARED_HOSTS = ("businesswire.com", "prnewswire.com", "globenewswire.com", "accesswire.com", "newswire.com",
+                "wikipedia.org", "q4cdn.com", "github.io", "medium.com", "substack.com", "linkedin.com",
+                "crunchbase.com", "bloomberg.com", "reuters.com", "yahoo.com")
 # Codex could not start or call the TYCHE server ("unsupported call" is its reply to a tool name it does not offer).
 MCP_TOOL_FAILURE = re.compile(rb"MCP client for `?tyche`? failed|MCP server `?tyche`?[^\n]{0,80}(?:failed|timed out)"
                               rb"|required MCP servers? failed|unsupported call: (?:mcp__tyche__)?tyche_\w+")
@@ -924,18 +930,24 @@ class _Receipt:
 
 
 def approved_company_count(requests):
-    """How many companies the approved public pages can support: their distinct site domains (www.upstart.com and
-    ir.upstart.com are one), not counting filing hosts. At least 1, since a filing page may still support one."""
+    """How many companies the approved public pages can support, or None when the pages cannot tell: their distinct
+    company site domains (www.upstart.com and ir.upstart.com are one), not counting filing hosts. A page on a
+    multi-company host, or no company site at all, leaves the count unknown, so the target is never cut below
+    what the pages may support."""
     domains = set()
     for item in requests:
         host = (urlsplit(item["payload"]["url"]).hostname or "").lower().rstrip(".")
-        if not host or any(host == filing or host.endswith("." + filing) for filing in FILING_HOSTS):
+        if not host:
+            return None
+        if any(host == filing or host.endswith("." + filing) for filing in FILING_HOSTS):
             continue
+        if any(host == shared or host.endswith("." + shared) for shared in SHARED_HOSTS):
+            return None
         labels = host.split(".")
         # A two-letter country ending under a short second level (example.co.uk) keeps three labels.
         keep = 3 if len(labels) >= 3 and len(labels[-1]) == 2 and len(labels[-2]) <= 3 else 2
         domains.add(".".join(labels[-keep:]))
-    return max(1, len(domains))
+    return len(domains) or None
 
 
 def run(icp, *, assigned_model=None, public_company_requests=None):
@@ -948,7 +960,7 @@ def run(icp, *, assigned_model=None, public_company_requests=None):
     if public_company_requests is not None:
         # Round L (job 7125d5e2): 5 targets with one company's approved pages; research chased 4 unreachable
         # companies until the budget ran out. Only the approved pages can be researched here.
-        limit = min(limit, approved_company_count(public_company_requests))
+        limit = min(limit, approved_company_count(public_company_requests) or limit)
     wall_clock = int(os.environ.get("LAB_ARENA_WALL_CLOCK_SECONDS") or DEFAULT_WALL_CLOCK_SECONDS)
     started = time.monotonic()
     response_deadline = started + wall_clock - EXIT_MARGIN_SECONDS
