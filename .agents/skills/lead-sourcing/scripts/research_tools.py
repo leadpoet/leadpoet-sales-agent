@@ -433,7 +433,7 @@ def native_tool_card(server=TOOL_SERVER, *, code_mode=True):
 
 
 SCHEMA_ERROR_LIMIT = 6
-FIRST_SENTENCE = re.compile(r"(?<=[.;])\s")
+FIRST_SENTENCE = re.compile(r"(?<=\.)\s")
 
 
 def validate(value, schema, path="input", root=None):
@@ -483,10 +483,16 @@ def schema_errors(value, schema, path="input", root=None, explained=None):
                        + (f" Nested fields belong at: {nested}." if nested else ""))
         missing = sorted(set(schema.get("required", [])) - value.keys())
         if missing:
-            notes = [f"{key}: {FIRST_SENTENCE.split(fields[key]['description'], 1)[0].rstrip('.;')[:200]}"
-                     for key in missing if key not in explained
-                     and isinstance(fields.get(key), dict) and isinstance(fields[key].get("description"), str)]
-            explained.update(missing)
+            notes = []
+            for key in missing:
+                field = fields.get(key)
+                if not isinstance(field, dict) or id(field) in explained:
+                    continue
+                explained.add(id(field))  # the same schema field is explained once per refusal
+                if "enum" in field:
+                    notes.append(f"{key}: one of {field['enum']}")
+                elif isinstance(field.get("description"), str):
+                    notes.append(f"{key}: {FIRST_SENTENCE.split(field['description'], 1)[0].rstrip('.')[:200]}")
             yield f"{path} missing fields: {', '.join(missing)}" + "".join(f". {note}" for note in notes)
         for key in value:
             if key in fields:

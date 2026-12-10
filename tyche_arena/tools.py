@@ -245,6 +245,7 @@ def _repaired_form(name, arguments):
 
 
 def _evidence_items(companies):
+    """(label, evidence) for each evidence item: the check's criterion_id, account_fit or supporting_findings[i]."""
     for item in companies if isinstance(companies, (list, tuple)) else []:
         if not isinstance(item, dict):
             continue
@@ -252,12 +253,14 @@ def _evidence_items(companies):
                 if isinstance(item.get("company"), dict) else None]
         for value in fits:
             if isinstance(value, dict):
-                yield value
+                yield "account_fit", value
         for field in ("qualification_checks", "supporting_findings"):
-            for check in item.get(field) or []:
+            for index, check in enumerate(item.get(field) or []):
+                label = (check.get("criterion_id") if field == "qualification_checks" and isinstance(check, dict)
+                         and isinstance(check.get("criterion_id"), str) else f"{field}[{index}]")
                 for evidence in (check.get("evidence") or []) if isinstance(check, dict) else []:
                     if isinstance(evidence, dict):
-                        yield evidence
+                        yield label, evidence
 
 
 def _quote_difference(quote, page):
@@ -283,14 +286,21 @@ def _quote_difference(quote, page):
         low_tail, high_tail = (middle, high_tail) if rest[-middle:] in window else (low_tail, middle - 1)
     lead = json.dumps(quote[max(0, low - 32):low], ensure_ascii=False)
     if low_tail >= 6:
-        added, missing = rest[:len(rest) - low_tail], window[:window.find(rest[-low_tail:])]
-        if len(added) <= 80 and len(missing) <= 80:
+        # Line the end up where the two texts differ least, so repeated page text cannot pull it to a later copy.
+        _, size = min((len(rest) - size + window.find(rest[-size:]), -size) for size in range(6, low_tail + 1))
+        size = -size
+        added, missing = rest[:len(rest) - size], window[:window.find(rest[-size:])]
+        if len(added) <= 80 and len(missing) <= 80 and 2 * (low + size) >= len(quote) and low + size >= 24:
             if not missing:
                 return f"after {lead} your quote adds {json.dumps(added, ensure_ascii=False)}, which the page does not have"
             if not added:
                 return f"after {lead} the page has {json.dumps(missing, ensure_ascii=False)}, which your quote leaves out"
             return (f"after {lead} your quote has {json.dumps(added, ensure_ascii=False)} where the page has "
                     f"{json.dumps(missing, ensure_ascii=False)}")
+    if low < 40 and 2 * low < len(quote):
+        return ""  # a short shared opening is no anchor; the closest window serves better
+    if at >= len(page):
+        return f"after {lead} your quote continues {json.dumps(rest[:40], ensure_ascii=False)} but the page ends there"
     return (f"after {lead} your quote continues {json.dumps(rest[:40], ensure_ascii=False)} but the page continues "
             f"{json.dumps(page[at:at + 40], ensure_ascii=False)}")
 
@@ -887,7 +897,7 @@ class ArenaResearchTools(ResearchTools):
         if name != "tyche_review" or not routes or not isinstance(arguments, dict):
             return exc
         differences, hints = [], []
-        for evidence in _evidence_items(arguments.get("companies")):
+        for label, evidence in _evidence_items(arguments.get("companies")):
             ref = str(evidence.get("ref") or "")
             quote = str(evidence.get("text") or evidence.get("evidence_text") or "")
             if ref.split(":")[0] not in routes or not quote or len(differences) + len(hints) >= 8:
@@ -901,7 +911,7 @@ class ArenaResearchTools(ResearchTools):
                 continue  # this quote is found; another one was refused
             difference = _quote_difference(quote, page)
             if difference:
-                differences.append(f"{ref}: {difference}")
+                differences.append(f"{label} ({ref}): {difference}")
                 continue
             window = _nearest_window(quote, page) if len(hints) < 3 else ""
             if window:

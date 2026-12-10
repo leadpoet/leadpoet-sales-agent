@@ -40,6 +40,16 @@ class SchemaFeedbackTests(unittest.TestCase):
         self.assertIn("target: The target mcp__tyche__tyche_claim returned for this company (normally its domain)",
                       refusal({"companies": [{"decision": "accept", "reason": "fits"}]}))
 
+    def test_an_enum_field_lists_every_value(self):
+        self.assertEqual(refusal({"companies": [{"target": "upstart.com", "reason": "fits"}]}),
+                         "input.companies[0] missing fields: decision. decision: one of ['hold_account', 'reject', 'accept']")
+
+    def test_same_named_fields_of_different_schemas_are_each_explained(self):
+        message = refusal({"companies": [{"decision": "accept", "reason": "fits"}],
+                           "review_findings": [{"source_refs": ["lookup-1:0"], "finding": "fits"}]})
+        self.assertIn("target: The target mcp__tyche__tyche_claim returned", message)
+        self.assertIn("target: Copy the exact company target from the current review packet", message)
+
     def test_a_top_level_item_field_points_into_the_array(self):
         message = refusal({"target": "upstart.com", "companies": [{"target": "upstart.com", "decision": "accept",
                                                                    "reason": "fits"}]})
@@ -98,6 +108,18 @@ class QuoteDifferenceTests(unittest.TestCase):
     def test_a_sentence_ended_early(self):
         self.assertIn('your quote continues "." but the page continues ", and our telephone',
                       _quote_difference("offices are in San Mateo, California 94403.", self.PAGE))
+
+    def test_a_short_shared_opening_is_not_an_anchor(self):
+        page = "Acme Corp. The company offers payroll software. Founded in 2004, Acme employs about 300 people."
+        self.assertEqual(_quote_difference("The company was founded in 1998 and employs 300 people worldwide.", page), "")
+
+    def test_repeated_page_text_resumes_at_the_earliest_place(self):
+        self.assertEqual(_quote_difference("lorem ipsum dolor XX sit amet", "lorem ipsum dolor sit amet " * 5),
+                         'after "lorem ipsum dolor " your quote adds "XX ", which the page does not have')
+
+    def test_a_quote_past_the_end_of_the_page(self):
+        self.assertIn("but the page ends there", _quote_difference("Founded in 2004, Acme employs people and more.",
+                                                                   "Intro. Founded in 2004, Acme employs people"))
 
     def test_exact_and_unrelated_quotes_have_no_difference(self):
         self.assertEqual(_quote_difference('Our platform includes small dollar "relief" loans.', self.PAGE), "")
