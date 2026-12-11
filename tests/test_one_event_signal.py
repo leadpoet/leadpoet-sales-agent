@@ -76,3 +76,70 @@ class OneEventSignalTests(ReceiptMetadataCase):
         # Only published signals are held to one page: unknown signals and other criteria keep their evidence.
         self.assertIsNone(signal_page_error(dict(check, status="unknown"), two_pages, "p"))
         self.assertIsNone(signal_page_error(dict(check, criterion_id="icp:industries"), two_pages, "p"))
+
+    def test_generic_signal_is_refused_then_the_named_event_is_published(self):
+        """Round R (Dec 11, job dd459033) passed the native grade with a claim that only restated the ICP signal;
+        its quoted page named the partner. The claim is the published description, so it must name what the page
+        names."""
+        generic = "Acme Data Inc. announced a new data service on November 12, 2026."
+
+        def research(environment):
+            refs = self.captured(environment)
+            tools = self.tools(environment)
+            launch, about, _ = refs
+            real = tools.call
+
+            def call(name, arguments):
+                if name == "tyche_review" and "companies" in arguments:
+                    arguments = json.loads(json.dumps(arguments))
+                    for check in arguments["companies"][0]["qualification_checks"]:
+                        if check["criterion_id"] == "signal:0":
+                            check["claim"] = generic
+                return real(name, arguments)
+            tools.call = call
+            try:
+                with self.assertRaisesRegex(ValueError, r"signal:0: its claim names none of what its quoted evidence "
+                                                        r"names \(DataStream\)\. .* instead of restating the ICP"):
+                    self.accept(tools, refs, self.source_fit(about))
+            finally:
+                tools.call = real
+            reviewed = self.accept(tools, refs, self.source_fit(about))
+            confirmed = tools.call("tyche_review", {"review_ref": reviewed["review_ref"], "review_findings": [
+                {"target": TARGET, "source_refs": self.packet_refs(reviewed), "finding": FINDING}]})
+            self.assertEqual(confirmed["confirmed_leads"]["confirmed_count"], 1)
+            return tools.call("tyche_finish", {})
+
+        code, launched, results, _ = self.supervise([research, self.final_review])
+        self.assertEqual((code, results[1]["status"]), (0, "arena_output_validated"))
+        leads = json.loads((self.run_dir / "leads.json").read_text())
+        row, = output.companies(leads, self.icp, json.loads(self.run_file.read_text())["request"])
+        self.assertEqual([s["description"] for s in row["intent_signals"]], [LAUNCH_CLAIM])
+
+    def test_signal_names_are_the_page_specifics_not_the_company_dates_or_icp(self):
+        from validate_run import signal_name_error, signal_names
+        usf = ("USF Credit Union (USF CU), a member-owned financial cooperative with over $1.4 billion in assets serving "
+               "over 80,000 members, has partnered with Upstart (NASDAQ: UPST), the leading artificial intelligence (AI) "
+               "lending marketplace, to offer personal loans to more consumers.")
+        request = {"buying_signals": [{"kind": "strategic partnership with a bank, credit union, or capital provider",
+                                       "query": "Announced a new strategic partnership with a bank, credit union, or "
+                                                "capital provider in the last 12 months, per a press release"}]}
+        company = {"canonical_name": "Upstart", "domain": "upstart.com"}
+        check = {"criterion_id": "signal:0", "status": "pass",
+                 "claim": "Announced a new strategic partnership with a credit union within the last 365 days, per a "
+                          "press release."}
+        error = signal_name_error(check, [{"text": usf}], "accepted[0].qualification_checks", request, company, "upstart.com")
+        self.assertIn("names none of what its quoted evidence names (USF, CU)", error)
+        named = dict(check, claim="USF Credit Union partnered with Upstart to offer personal loans, announced May 13, 2026.")
+        self.assertIsNone(signal_name_error(named, [{"text": usf}], "p", request, company, "upstart.com"))
+        # A passage that names nothing beyond the company, its listing and dates asks for no name.
+        bare = "has partnered with Upstart (NASDAQ: UPST), the leading artificial intelligence (AI) lending marketplace."
+        self.assertIsNone(signal_name_error(check, [{"text": bare}], "p", request, company, "upstart.com"))
+        # Only published signals are held to it.
+        self.assertIsNone(signal_name_error(dict(check, status="unknown"), [{"text": usf}], "p", request, company, None))
+        self.assertIsNone(signal_name_error(dict(check, criterion_id="attribute:0"), [{"text": usf}], "p", request,
+                                            company, None))
+        self.assertEqual(signal_names("Under the agreement, Upstart's platform will serve members from January 2027. "
+                                      "Today the Credit Union of Denver (CUD) starts lending.", {"upstart"}),
+                         ["Credit", "Union", "Denver", "CUD"])
+        self.assertEqual(signal_names("Acme Bank is hiring a Senior Data Engineer in Austin.", {"acme"}),
+                         ["Bank", "Senior", "Data", "Engineer", "Austin"])

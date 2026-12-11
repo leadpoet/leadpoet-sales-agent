@@ -1659,6 +1659,9 @@ def source_evidence_errors(document, *, run_file=None):
                         errors.append(error)
                 if error := signal_page_error(check, items, f"accepted[{index}].qualification_checks"):
                     errors.append(error)
+                elif error := signal_name_error(check, items, f"accepted[{index}].qualification_checks", request, company,
+                                                row.get("target")):
+                    errors.append(error)
         errors.extend(supporting_finding_errors(row.get("supporting_findings", []),
             f"accepted[{index}].supporting_findings", document=document, run_file=run_file))
         for path, item in evidence:
@@ -1693,6 +1696,73 @@ def signal_page_error(check, items, path):
             "A signal is published as one event with one URL: state in its claim only the event one page shows and "
             "cite only that page. Save each other event as its own supporting_findings entry with its own evidence, "
             "or omit it.")
+
+
+_NAME_TOKEN = re.compile(r"[A-Z][A-Za-z0-9]*(?:[&.'\u2019-][A-Za-z0-9]+)*")
+_LISTING = re.compile(r"\((?:NASDAQ|Nasdaq|NYSE|NYSE American|AMEX|TSX|TSXV|LSE|OTC|OTCQX)\s*:[^)]*\)")
+_GENERIC_NAMES = frozenset("""
+a an and the this that these those our we us its it his her their they i in on at for of to by with from as about
+after before under through during new today yesterday tomorrow announced announces said says
+january february march april may june july august september october november december
+monday tuesday wednesday thursday friday saturday sunday
+inc incorporated llc ltd corp corporation co company lp l.p plc holdings group
+nasdaq nyse ai ceo cfo cto coo us usa u.s u.s.a
+""".split())
+
+
+def _name_words(text):
+    return {w for w in re.split(r"[^a-z0-9]+", str(text or "").casefold()) if w}
+
+
+def signal_names(text, ignore):
+    """The capitalized names a passage states, in order, without the company's own name, its listing, dates or the
+    words of the ICP signal itself. A sentence's first word counts only as an acronym or as part of a longer name."""
+    text = _LISTING.sub(" ", str(text or ""))
+    tokens = list(_NAME_TOKEN.finditer(text))
+    names = []
+    for position, match in enumerate(tokens):
+        word = re.sub(r"['\u2019]s$", "", match.group()).rstrip(".")
+        if word.casefold() in _GENERIC_NAMES or word.casefold() in ignore:
+            continue
+        before = text[:match.start()].rstrip()
+        if not before or before[-1] in ".!?":
+            following = tokens[position + 1] if position + 1 < len(tokens) else None
+            joined = following and not text[match.end():following.start()].strip()
+            if not (word.isupper() and len(word) > 1) and not joined:
+                continue
+        if word not in names:
+            names.append(word)
+    return names
+
+
+def signal_name_error(check, items, path, request, company, target):
+    """A published signal must name the specific company or event its cited passage names.
+
+    Round R (Dec 11, job dd459033) passed the native grade, but its signal claim only restated the ICP wording
+    ("a new strategic partnership with a credit union") while the quoted page named USF Credit Union (USF CU)."""
+    criterion = str(check.get("criterion_id", ""))
+    if check.get("status") != "pass" or not criterion.startswith("signal:"):
+        return None
+    signals = request.get("buying_signals") if isinstance(request, dict) else None
+    index = criterion.removeprefix("signal:")
+    signal = signals[int(index)] if index.isdigit() and isinstance(signals, list) and int(index) < len(signals) else {}
+    ignore = set()
+    for value in [company.get(k) for k in ("canonical_name", "company", "domain", "owner_group", "website")] + [target]:
+        ignore |= _name_words(value)
+    for value in company.get("aliases") or []:
+        ignore |= _name_words(value)
+    if isinstance(signal, dict):
+        ignore |= _name_words(signal.get("kind")) | _name_words(signal.get("query"))
+    named = []
+    for item in items:
+        if isinstance(item, dict):
+            named += [name for name in signal_names(item.get("text"), ignore) if name not in named]
+    claim = str(check.get("claim") or "")
+    if not named or any(re.search(rf"(?<![A-Za-z0-9]){re.escape(name)}(?![A-Za-z0-9])", claim) for name in named):
+        return None
+    return (f"{path}.{criterion}: its claim names none of what its quoted evidence names ({', '.join(named[:8])}). "
+            "The claim is published as this signal's description: state the specific company, partner, product or "
+            "event the cited page names, in the page's own spelling, instead of restating the ICP signal.")
 
 
 def account_fit_error(item, path, document, company, run_file):
