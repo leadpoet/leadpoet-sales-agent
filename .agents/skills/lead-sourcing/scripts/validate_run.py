@@ -1698,15 +1698,20 @@ def signal_page_error(check, items, path):
             "or omit it.")
 
 
-_NAME_TOKEN = re.compile(r"[A-Z][A-Za-z0-9]*(?:[&.'\u2019-][A-Za-z0-9]+)*")
+# A name starts a word with a capital, or with one lowercase letter before a capital (nCino, iCapital, eToro).
+_NAME_TOKEN = re.compile(r"(?<![A-Za-z0-9])[a-z]?[A-Z][A-Za-z0-9]*(?:[&.'-][A-Za-z0-9]+)*")
 _LISTING = re.compile(r"\((?:NASDAQ|Nasdaq|NYSE|NYSE American|AMEX|TSX|TSXV|LSE|OTC|OTCQX)\s*:[^)]*\)")
+_URL = re.compile(r"(?:https?://|www\.)\S+")
+# Runs of capitalized words, for acronyms (Federal Deposit Insurance Corporation and FDIC name one thing).
+_NAME_RUN = re.compile(r"[A-Z][A-Za-z]+(?:\s+(?:(?:of|and|&|the|for)\s+)?[A-Z][A-Za-z]+)+")
+_ACRONYM = re.compile(r"(?<![A-Za-z0-9])[A-Z]{2,}(?![A-Za-z0-9])")
 _GENERIC_NAMES = frozenset("""
 a an and the this that these those our we us its it his her their they i in on at for of to by with from as about
 after before under through during new today yesterday tomorrow announced announces said says
 january february march april may june july august september october november december
 monday tuesday wednesday thursday friday saturday sunday
 inc incorporated llc ltd corp corporation co company lp l.p plc holdings group
-nasdaq nyse ai ceo cfo cto coo us usa u.s u.s.a
+nasdaq nyse ai ceo cfo cto coo us usa u.s u.s.a com net org io
 """.split())
 
 
@@ -1714,15 +1719,27 @@ def _name_words(text):
     return {w for w in re.split(r"[^a-z0-9]+", str(text or "").casefold()) if w}
 
 
+def _plain(text):
+    """Text with one apostrophe and without listings or links (a URL's path words are not names it states)."""
+    text = str(text or "").replace("\u2019", "'").replace("\u2018", "'")
+    return _URL.sub(" ", _LISTING.sub(" ", text))
+
+
+def _initials(text):
+    return {"".join(w[0] for w in run.group().split() if w[0].isupper() and w.casefold() not in ("the", "and", "for"))
+            for run in _NAME_RUN.finditer(text)}
+
+
 def signal_names(text, ignore):
     """The capitalized names a passage states, in order, without the company's own name, its listing, dates or the
     words of the ICP signal itself. A sentence's first word counts only as an acronym or as part of a longer name."""
-    text = _LISTING.sub(" ", str(text or ""))
+    text = _plain(text)
     tokens = list(_NAME_TOKEN.finditer(text))
     names = []
     for position, match in enumerate(tokens):
-        word = re.sub(r"['\u2019]s$", "", match.group()).rstrip(".")
-        if word.casefold() in _GENERIC_NAMES or word.casefold() in ignore:
+        word = re.sub(r"'s$", "", match.group()).rstrip(".")
+        parts = [word.casefold()] if word.casefold() in _GENERIC_NAMES | ignore else re.split(r"[&.'-]+", word.casefold())
+        if all(part in _GENERIC_NAMES or part in ignore for part in parts if part):
             continue
         before = text[:match.start()].rstrip()
         if not before or before[-1] in ".!?":
@@ -1753,12 +1770,20 @@ def signal_name_error(check, items, path, request, company, target):
         ignore |= _name_words(value)
     if isinstance(signal, dict):
         ignore |= _name_words(signal.get("kind")) | _name_words(signal.get("query"))
-    named = []
+    named, spelled = [], set()
     for item in items:
         if isinstance(item, dict):
             named += [name for name in signal_names(item.get("text"), ignore) if name not in named]
-    claim = str(check.get("claim") or "")
-    if not named or any(re.search(rf"(?<![A-Za-z0-9]){re.escape(name)}(?![A-Za-z0-9])", claim) for name in named):
+            spelled |= _initials(_plain(item.get("text")))
+    claim = _plain(check.get("claim"))
+
+    def stated(name):
+        # An all-caps name may be written in any case (ACME BANK headlines, CU); other names keep the page's case.
+        flags = re.IGNORECASE if name.isupper() else 0
+        return re.search(rf"(?<![A-Za-z0-9]){re.escape(name)}(?![A-Za-z0-9])", claim, flags)
+
+    if (not named or any(stated(name) for name in named)
+            or set(_ACRONYM.findall(claim)) & spelled or _initials(claim) & set(named)):
         return None
     return (f"{path}.{criterion}: its claim names none of what its quoted evidence names ({', '.join(named[:8])}). "
             "The claim is published as this signal's description: state the specific company, partner, product or "

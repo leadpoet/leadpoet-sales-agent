@@ -115,6 +115,28 @@ class OneEventSignalTests(ReceiptMetadataCase):
         row, = output.companies(leads, self.icp, json.loads(self.run_file.read_text())["request"])
         self.assertEqual([s["description"] for s in row["intent_signals"]], [LAUNCH_CLAIM])
 
+    def test_copied_brand_case_acronym_and_own_domain_names_are_not_refused(self):
+        from validate_run import signal_name_error
+
+        request = {"buying_signals": [{"kind": "partnership", "query": "strategic partnership with a credit union"}]}
+
+        def refused(quote, claim, company="Acme"):
+            check = {"criterion_id": "signal:0", "status": "pass", "claim": claim}
+            return signal_name_error(check, [{"text": quote}], "p", request, {"canonical_name": company}, None) is not None
+
+        # Review of #22: each of these claims states what its page names, so none may be refused.
+        self.assertFalse(refused("Acme partnered with iCapital and eToro.", "Acme partnered with iCapital and eToro."))
+        self.assertFalse(refused("ACME BANK SELECTS ZETA LOANS", "Acme Bank selected Zeta Loans."))
+        self.assertFalse(refused("Amazon.com Inc. launched a new logistics service", "Amazon launched a service.", "Amazon"))
+        self.assertFalse(refused("approved by the Federal Deposit Insurance Corporation", "Acme won FDIC approval."))
+        self.assertFalse(refused("the FDIC approved the charter", "The Federal Deposit Insurance Corporation approved it."))
+        self.assertFalse(refused("Acme partnered with O\u2019Reilly Media", "Acme partnered with O'Reilly Media."))
+        self.assertFalse(refused("Details: https://zetabank.com/News/Acme", "Acme announced a partnership."))
+        # The same rules still refuse a claim that leaves the page's specifics out.
+        self.assertTrue(refused("Acme selected nCino for loan origination.", "Acme selected a loan origination vendor."))
+        self.assertTrue(refused("Today the Credit Union of Denver (CUD) said", "Acme partnered with a credit union."))
+        self.assertFalse(refused("Today the Credit Union of Denver (CUD) said", "Acme partnered with CUD."))
+
     def test_signal_names_are_the_page_specifics_not_the_company_dates_or_icp(self):
         from validate_run import signal_name_error, signal_names
         usf = ("USF Credit Union (USF CU), a member-owned financial cooperative with over $1.4 billion in assets serving "
