@@ -219,6 +219,19 @@ def criterion_guidance(request, criterion):
     return CRITERION_GUIDANCE[criterion["kind"]] + (" " + note if note else "")
 
 
+def close_lookups(pending_sources):
+    """The exact call that closes saved lookups delivery is waiting on (round P, job 37df8189: the model inspected the
+    two open lookups and resubmitted finish until its budget ran out, because inspecting does not close a lookup)."""
+    refs = [source["ref"] for source in pending_sources]
+    if not refs:
+        return ""
+    call = {"sources": [{"refs": refs, "state": "exhausted",
+                         "reason": "What these saved responses show and why delivery needs nothing more from them"}]}
+    return ("Inspecting a saved lookup does not close it. Close " + ", ".join(refs) + " with one "
+            "mcp__tyche__tyche_review call: " + json.dumps(call) + " (state \"blocked\" for a lookup that failed), "
+            "then call mcp__tyche__tyche_finish again in the same turn. ")
+
+
 def requirements_view(request):
     views = []
     for criterion in criteria(request):
@@ -2931,7 +2944,7 @@ class ResearchTools:
         if preflight["errors"]:
             return {"status": "needs_repair", "delivery_allowed": False, "errors": preflight["errors"],
                     "pending_sources": pending_sources,
-                    "next": "Resolve these mechanical gaps with review/inspect before final evidence review. No approval or export has occurred."}
+                    "next": close_lookups(pending_sources) + "Resolve these mechanical gaps with review/inspect before final evidence review. No approval or export has occurred."}
         if review := self.review_delivery(document, review_ref, review_findings):
             return review
         if commentary is not None or not (self.path.parent / "research-commentary.md").exists():
