@@ -1657,6 +1657,8 @@ def source_evidence_errors(document, *, run_file=None):
                     if error := qualification_evidence_error(item, f"accepted[{index}].qualification_checks." + str(check.get("criterion_id")),
                                                              document, company, check, run_file):
                         errors.append(error)
+                if error := signal_page_error(check, items, f"accepted[{index}].qualification_checks"):
+                    errors.append(error)
         errors.extend(supporting_finding_errors(row.get("supporting_findings", []),
             f"accepted[{index}].supporting_findings", document=document, run_file=run_file))
         for path, item in evidence:
@@ -1666,6 +1668,31 @@ def source_evidence_errors(document, *, run_file=None):
             elif error := source_evidence_error(item, f"accepted[{index}].{path}"):
                 errors.append(error)
     return errors
+
+
+def signal_page_error(check, items, path):
+    """A passing signal is published as one event with one URL, so its claim may rest on one page only.
+
+    Round Q (Dec 11, job 89051e46) cited three pages for signal:0 and merged their three events into one claim. The
+    output kept the first page's URL with the merged claim, and the frozen grader found the claim only partially
+    supported by that page ("primary intent unverified"). Round N's accepts (calls 45 and 47) merged the same three."""
+    if check.get("status") != "pass" or not str(check.get("criterion_id", "")).startswith("signal:"):
+        return None
+    pages = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        url, source = item.get("url"), item.get("source") if isinstance(item.get("source"), dict) else {}
+        page = (url.strip().rstrip("/").casefold() if isinstance(url, str) and url.strip()
+                else f"{source.get('route_id')}:{source.get('result_index')}")
+        if page not in pages:
+            pages.append(page)
+    if len(pages) < 2:
+        return None
+    return (f"{path}.{check['criterion_id']}: its evidence cites {len(pages)} different pages ({', '.join(pages)}). "
+            "A signal is published as one event with one URL: state in its claim only the event one page shows and "
+            "cite only that page. Save each other event as its own supporting_findings entry with its own evidence, "
+            "or omit it.")
 
 
 def account_fit_error(item, path, document, company, run_file):
